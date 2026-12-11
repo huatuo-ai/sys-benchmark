@@ -16,6 +16,7 @@ package impact
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -182,13 +183,41 @@ func ioLabels(mode, metric string) (string, string) {
 	return modeLabel, unit
 }
 
-func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison) {
+// Application reports compare the same workload on each side of a pair.
+func applicationTable(b *bytes.Buffer, data *runComparison, rules *chartRules) {
+	fmt.Fprint(b, "\n### 性能影响总表\n\n每行对应一个负载组合。各指标按有效配对计算相对基线的变化。\n\n| 组合 |")
+	for _, metric := range rules.metrics {
+		fmt.Fprintf(b, " %s |", cell(metricAxis(metric)))
+	}
+	fmt.Fprintln(b, "\n|---|"+strings.Repeat("---:|", len(rules.metrics)))
+	for _, row := range data.cases {
+		label := strconv.Itoa(row.caseNumber)
+		if row.description != "" {
+			label += " / " + row.description
+		}
+		fmt.Fprintf(b, "| %s |", cell(label))
+		for _, metric := range rules.metrics {
+			value := "未测"
+			if pairs := row.byArchiveMetric[metric.archiveName]; pairs != nil {
+				value = change(pairs.means())
+			} else if row.skipReason != "" {
+				value = "跳过"
+			}
+			fmt.Fprintf(b, " %s |", value)
+		}
+		fmt.Fprintln(b)
+	}
+}
+
+func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison, rules *chartRules) {
 	storage := m.Plan.Name == "iotracing"
 	if storage {
 		throughputTable(b, data)
+	} else {
+		applicationTable(b, data, rules)
 	}
 	fmt.Fprint(b, "\n### 实测明细\n\n")
-	test := "对比测试"
+	test := m.Plan.Name + "测试"
 	prefix := ""
 	divider := ""
 	if !storage && len(data.cases) > 1 {
@@ -196,7 +225,6 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		divider = "---|"
 	}
 	if storage {
-		test = "iotracing测试"
 		prefix = " 测试模式 | 队列深度 | 块大小 | jobs 数 |"
 		divider = "---|---:|---|---:|"
 	}
@@ -218,6 +246,14 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		for _, metric := range keys(row.byArchiveMetric) {
 			v := row.byArchiveMetric[metric]
 			base, candidate := v.means()
+			if !storage {
+				for _, item := range rules.metrics {
+					if item.archiveName == metric {
+						metric = metricAxis(item)
+						break
+					}
+				}
+			}
 			values := fmt.Sprintf("%.4f | %.4f | %+.4f（%s）", base, candidate, candidate-base, change(base, candidate))
 			writeRow(metric, len(v.byRound), values)
 		}
@@ -234,11 +270,15 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 			writeRow(note, 0, "— | — | —")
 		}
 	}
-	fmt.Fprint(b, "\n两组取同一批有效配对的算术平均。影响变化为测试均值减基线均值，括号内为相对基线均值的百分比。P99 为各轮正式窗口延迟 P99 的均值。\n")
+	fmt.Fprint(b, "\n两组取同一批有效配对的算术平均。影响变化为测试均值减基线均值，括号内为相对基线均值的百分比。")
+	if slices.ContainsFunc(rules.metrics, func(m metric) bool { return m.selector == "p99" }) {
+		fmt.Fprint(b, "P99 为各轮正式窗口延迟 P99 的均值。")
+	}
+	fmt.Fprintln(b)
 	if !storage {
-		fmt.Fprint(b, "\n| 轮次 | 组别 | 实际观测 |\n|---:|---|---|\n")
+		fmt.Fprint(b, "\n### 逐组观测\n\n| 组合 | 轮次 | 组别 | 实际观测 |\n|---:|---:|---|---|\n")
 		for _, row := range s.Samples {
-			fmt.Fprintf(b, "| %d | %s | %s |\n", row.Round, row.Group, cell(strings.TrimSpace(row.Evidence+" "+row.Error)))
+			fmt.Fprintf(b, "| %d | %d | %s | %s |\n", max(1, row.Case), row.Round, row.Group, cell(strings.TrimSpace(row.Evidence+" "+row.Error)))
 		}
 	}
 }
@@ -248,9 +288,12 @@ func throughputTable(b *bytes.Buffer, data *runComparison) {
 		mode        string
 		depth, jobs int
 	}
-	var rows []row
-	var blocks []string
-	cells := make(map[row]map[string]string)
+	type blockResult struct {
+		label    string
+		measured bool
+	}
+	var modes, blocks []string
+	cells := make(map[row]map[string]blockResult)
 	for _, combo := range data.cases {
 		c := combo.io
 		r := row{
@@ -259,8 +302,10 @@ func throughputTable(b *bytes.Buffer, data *runComparison) {
 			jobs:  c.Jobs,
 		}
 		if cells[r] == nil {
-			rows = append(rows, r)
-			cells[r] = make(map[string]string)
+			if !slices.Contains(modes, r.mode) {
+				modes = append(modes, r.mode)
+			}
+			cells[r] = make(map[string]blockResult)
 		}
 		block := combo.conditions["block_size"].label
 		if !slices.Contains(blocks, block) {
@@ -282,19 +327,46 @@ func throughputTable(b *bytes.Buffer, data *runComparison) {
 		case combo.skipReason != "":
 			label = "跳过（" + cell(combo.skipReason) + "）"
 		}
-		cells[r][block] = label
+		if other, exists := cells[r][block]; exists {
+			label = "多组，见实测明细"
+			measured = measured || other.measured
+		}
+		cells[r][block] = blockResult{label: label, measured: measured}
 	}
-	fmt.Fprint(b, "\n### 吞吐影响总表\n\n| 测试模式 | 队列深度 | jobs 数 |")
+
+	best := make(map[string]row)
+	coverage := make(map[string]int)
+	for r, results := range cells {
+		var measured int
+		for _, result := range results {
+			if result.measured {
+				measured++
+			}
+		}
+		prev, ok := best[r.mode]
+		rank := cmp.Or(
+			cmp.Compare(measured, coverage[r.mode]),
+			cmp.Compare(r.depth, prev.depth),
+			cmp.Compare(r.jobs, prev.jobs),
+		)
+		if !ok || rank > 0 {
+			best[r.mode] = r
+			coverage[r.mode] = measured
+		}
+	}
+
+	fmt.Fprint(b, "\n### 吞吐影响总表\n\n每种模式选取有吞吐实测值的块大小最多的一组。覆盖数相同时，优先选取每个 job 的队列深度较大、其次 jobs 数较大的一组。百分比为开启 iotracing 后相对于基线的吞吐变化。\n\n| 测试模式 | 每个 Job 的队列深度 | Job 数 |")
 	for _, block := range blocks {
 		fmt.Fprintf(b, " %s |", cell(block))
 	}
 	fmt.Fprint(b, "\n|---|---:|---:|"+strings.Repeat("---:|", len(blocks))+"\n")
-	for _, r := range rows {
+	for _, mode := range modes {
+		r := best[mode]
 		fmt.Fprintf(b, "| %s | %d | %d |", cell(modeName(r.mode)), r.depth, r.jobs)
 		for _, block := range blocks {
-			label, ok := cells[r][block]
-			if !ok {
-				label = "未计划"
+			label := "未计划"
+			if v, ok := cells[r][block]; ok {
+				label = v.label
 			}
 			fmt.Fprintf(b, " %s |", label)
 		}

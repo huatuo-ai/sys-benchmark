@@ -17,6 +17,7 @@ package impact
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 
@@ -42,6 +43,12 @@ type chartPanel struct {
 	points []pairedPoint
 }
 
+// Logarithmic ticks are powers of ten in the metric's original unit.
+type logScale struct {
+	minExponent int
+	maxExponent int
+}
+
 type chart struct {
 	pointsOnly     bool
 	title          string
@@ -53,6 +60,7 @@ type chart struct {
 	xTicks         []axisTick
 	yMin           float64
 	yMax           float64
+	logScale       *logScale
 	panels         []chartPanel
 }
 
@@ -194,6 +202,7 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 
 	var panels []chartPanel
 	var yMin, yMax float64
+	measuredMin := math.Inf(1)
 	values := slices.Sorted(maps.Keys(ticks))
 	var maxTicks int
 	for _, group := range groups {
@@ -203,7 +212,11 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 	// at fixed conditions. Preserve each observed pair without fitting a line.
 	pointsOnly := !round && spec.Layout != config.LayoutSeparate && maxTicks == 1 && len(observedTicks) >= 2
 	for _, group := range groups {
-		if group.validTicks == 0 || group.validTicks == 1 && !pointsOnly {
+		if round && group.validTicks == 0 {
+			notes = append(notes, fmt.Sprintf("%s，%s没有有效配对轮次。", group.title, yLabel))
+			continue
+		}
+		if !round && (group.validTicks == 0 || group.validTicks == 1 && !pointsOnly) {
 			notes = append(notes, fmt.Sprintf("%s，%s按%s仅有 %d 个有效档位，至少需要 2 个。", group.title, yLabel, xLabel, group.validTicks))
 			continue
 		}
@@ -222,6 +235,9 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 				}
 			}
 			panel.points[i] = point
+			if point.validPairCount > 0 {
+				measuredMin = min(measuredMin, point.baseline, point.candidate)
+			}
 			yMin = min(yMin, point.baseline, point.candidate)
 			yMax = max(yMax, point.baseline, point.candidate)
 		}
@@ -249,6 +265,13 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 		yMin:           yMin,
 		yMax:           yMax,
 		panels:         panels,
+	}
+	if selector == "p99" && measuredMin > 0 && measuredMin <= yMax/10 {
+		// Leave room for the markers even when a measurement is an exact decade.
+		c.logScale = &logScale{
+			minExponent: int(math.Floor(math.Log10(measuredMin) - 0.25)),
+			maxExponent: int(math.Ceil(math.Log10(yMax) + 0.25)),
+		}
 	}
 	for i, n := range values {
 		position := uint64(i)

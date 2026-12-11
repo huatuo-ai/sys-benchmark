@@ -2,7 +2,6 @@
 environment:
   huatuo_dir: /opt/huatuo
   work_dir: /mnt/benchmark
-images_file: images.lock.yaml
 defaults:
   rounds: 10
   order: swap_each_round

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
@@ -30,20 +31,20 @@ func cell(value string) string {
 	return strings.NewReplacer("|", "\\|", "\n", "；", "\r", "").Replace(strings.TrimSpace(value))
 }
 
-func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison, gallery string, archiveLink func(string) string) {
-	title := m.Plan.Name + " 性能测试报告"
-	if m.Plan.Name == "iotracing" {
-		title = "iotracing 性能影响测试报告"
-	}
-	fmt.Fprintf(b, "# %s\n\n运行编号 %s，开始时间 %s。\n", title, m.ID, m.Started.Format("2006-01-02T15:04:05Z07:00"))
-	fmt.Fprint(b, "\n## 1. 测试环境\n\n| 项目 | 配置 |\n|---|---|\n")
-	for _, field := range environment(m) {
-		for value := range strings.SplitSeq(strings.TrimSpace(field.value), "\n") {
-			fmt.Fprintf(b, "| %s | %s |\n", cell(field.name), cell(value))
+func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison, rules *chartRules, gallery string, archiveLink func(string) string) {
+	reportTime := m.Started
+	for _, sample := range s.Samples {
+		if sample.Finished.After(reportTime) {
+			reportTime = sample.Finished
 		}
 	}
+	fmt.Fprintf(b, "# %s 性能影响测试报告\n\n报告时间　%s\n", m.Plan.Name, reportTime.Format("2006-01-02 15:04:05 MST"))
+	fmt.Fprint(b, "\n## 1. 测试环境\n\n| 项目 | 配置 |\n|---|---|\n")
+	for _, field := range environment(m) {
+		fmt.Fprintf(b, "| %s | %s |\n", cell(field.name), cell(strings.ReplaceAll(field.value, "\n", "<br>")))
+	}
 	fmt.Fprintf(b, "\n## 2. 测试方法\n\n每个组合 %d 轮，每组预热 %s，正式测量 %s。轮内配对，逐轮交换先后。\n\n基线测试为%s。对比条件为%s。\n", m.Plan.Rounds, m.Plan.Warmup, m.Plan.Duration, m.Baseline, m.Candidate)
-	if m.Plan.StorageMode != "" {
+	if m.Plan.StorageMode != "" && m.Plan.StorageMode != config.StorageHostFile {
 		fmt.Fprintf(b, "\n- 存储模式　%s", cell(string(m.Plan.StorageMode)))
 	}
 	for _, key := range []string{"CPU 分配顺序", "cpu", "device", "测试文件", "背景容器数", "Redis 地址", "抓取间隔"} {
@@ -58,9 +59,21 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 			fmt.Fprintf(b, "\n- %s　%s", label, cell(value))
 		}
 	}
-	fmt.Fprintf(b, "\n\n复现命令为 `sys-benchmark run %s`。[生效配置](%s) · [各轮完整命令](%s)\n", m.Plan.Name, archiveLink("bench.yaml"), archiveLink("manifest.json"))
+	fmt.Fprintf(b, "\n\n在生效配置所在目录执行 `sys-benchmark run %s --config bench.yaml` 可重新运行该计划。\n", m.Plan.Name)
 	if len(m.Plan.Cases) > 0 {
 		matrixMethod(b, m)
+	} else {
+		fmt.Fprintf(b, "\n计划 %d 个负载组合。\n", len(data.cases))
+		if len(m.Plan.Programs) > 0 {
+			fmt.Fprint(b, "\n| 程序 | 职责 | 工具 | CPU 分配 |\n|---|---|---|---|\n")
+			for _, program := range m.Plan.Programs {
+				cpus := program.CPUs
+				if cpus == "" {
+					cpus = "进程可用 CPU"
+				}
+				fmt.Fprintf(b, "| %s | %s | %s | %s |\n", cell(program.Name), cell(string(program.Load)), cell(program.Tool), cell(cpus))
+			}
+		}
 	}
 	method(b, m, s)
 	fmt.Fprint(b, "\n## 3. 结果分析\n")
@@ -68,9 +81,9 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 		fmt.Fprintf(b, "\n失败原因　%s\n", cell(s.Error))
 	}
 	b.WriteString(gallery)
-	analysisTables(b, m, s, data)
+	analysisTables(b, m, s, data, rules)
 	diagnosticTable(b, s)
-	fmt.Fprintf(b, "\n[逐组样本](%s) · [原始输出](%s) · [汇总数据](%s)\n", archiveLink("samples.jsonl"), archiveLink("raw/"), archiveLink("result.json"))
+	fmt.Fprintf(b, "\n[生效配置](%s) · [各轮命令](%s)\n", archiveLink("bench.yaml"), archiveLink("manifest.json"))
 }
 
 // List the planned values; the summary table shows which tuples were selected.
@@ -99,14 +112,6 @@ func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
 			break
 		}
 	}
-	if first > 0 && first <= len(m.Plan.Cases) {
-		c := m.Plan.Cases[first-1]
-		fmt.Fprintf(b, "\n首轮示例取组合 %d（%s，%s，QD %d，%d jobs）。\n", first, c.Mode, c.Block, c.Depth, c.Jobs)
-	}
-	candidate := "影响测试示例"
-	if m.Plan.Name != "iotracing" {
-		candidate = "第一轮对比测试"
-	}
 	for _, group := range []struct{ key, title string }{
 		{
 			key:   "",
@@ -116,20 +121,27 @@ func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
 			title: "基线测试示例",
 		}, {
 			key:   "candidate",
-			title: candidate,
+			title: "影响测试示例",
 		},
 	} {
 		var lines []string
+		var backgroundPID string
 		for _, cmd := range m.Commands {
 			if cmd.Group != group.key || cmd.Round > 1 || cmd.Round == 1 && cmd.Case != first {
 				continue
 			}
 			line := commandLine(cmd.Argv)
-			if len(cmd.Argv) > 0 {
-				switch filepath.Base(cmd.Argv[0]) {
-				case "iotracing":
+			argv := cmd.Argv
+			if len(argv) > 3 && filepath.Base(argv[0]) == "taskset" && argv[1] == "-c" {
+				argv = argv[3:]
+			}
+			if len(argv) > 0 && group.key != "" {
+				switch {
+				case m.Plan.Name == "iotracing" && filepath.Base(argv[0]) == "iotracing":
+					backgroundPID = "tracer_pid"
 					line += " &\ntracer_pid=$!\n# 执行器等待 iotracing: capture ready 后启动 fio"
-				case "huatuo-bamai":
+				case m.Plan.Name == "metrics.scrape" && filepath.Base(argv[0]) == "huatuo-bamai":
+					backgroundPID = "bamai_pid"
 					line += " &\nbamai_pid=$!\n# 执行器等待 /readyz 就绪后运行负载"
 				}
 			}
@@ -145,11 +157,8 @@ func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
 				break
 			}
 		}
-		if finished && group.key == "candidate" && m.Plan.Name == "iotracing" {
-			lines = append(lines, "kill -TERM \"$tracer_pid\"", "wait \"$tracer_pid\"")
-		}
-		if finished && group.key != "" && m.Plan.Name == "metrics.scrape" {
-			lines = append(lines, "# 正式窗口内同步记录 CPU、RSS 和本组抓取证据", "kill -TERM \"$bamai_pid\"", "wait \"$bamai_pid\"")
+		if finished && backgroundPID != "" {
+			lines = append(lines, "kill -TERM \"$"+backgroundPID+"\"", "wait \"$"+backgroundPID+"\"")
 		}
 		if group.key == "" && m.Plan.Name == "iotracing" && m.Resources["loop direct IO"] == "enabled" {
 			lines = append([]string{"# 执行器创建私有工作目录、4 GiB 稀疏镜像和挂载点"}, lines...)

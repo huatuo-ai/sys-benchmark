@@ -42,7 +42,7 @@ func TestPairedMeansByCase(t *testing.T) {
 					Jobs:  1,
 				},
 				{
-					Mode:  "read",
+					Mode:  "randread",
 					Block: "4k",
 					Depth: 1,
 					Jobs:  32,
@@ -81,7 +81,8 @@ func TestPairedMeansByCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	analysisTables(&buf, &m, &s, data)
+	rules := iotracingChartRules()
+	analysisTables(&buf, &m, &s, data, &rules)
 	for _, want := range []string{"+10.00%", "基线为零", "跳过（CPU 数不足）", "未计划", "基线测试 | iotracing测试"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q", want)

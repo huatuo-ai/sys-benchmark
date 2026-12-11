@@ -57,7 +57,11 @@ type Plan struct {
 // The manifest records the individual cases of a built-in fio sweep.
 func (p *Plan) MarshalConfig() ([]byte, error) {
 	if !p.Legacy && len(p.Programs) > 0 {
-		return yaml.Marshal(Config{Environment: p.Environment, ImagesFile: p.ImagesFile, Benchmarks: []Benchmark{{Name: p.Name, Programs: p.Programs, Settings: Settings{Rounds: &p.Rounds, Order: &p.Order, Warmup: &p.Warmup, Duration: &p.Duration}}}})
+		imagesFile := p.ImagesFile
+		if len(p.Images) > 0 {
+			imagesFile = "images.lock"
+		}
+		return yaml.Marshal(Config{Environment: p.Environment, ImagesFile: imagesFile, Benchmarks: []Benchmark{{Name: p.Name, Programs: p.Programs, Settings: Settings{Rounds: &p.Rounds, Order: &p.Order, Warmup: &p.Warmup, Duration: &p.Duration}}}})
 	}
 	scenario := Benchmark{
 		Name:   p.Name,

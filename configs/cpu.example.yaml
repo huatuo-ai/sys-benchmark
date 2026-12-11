@@ -1,7 +1,6 @@
 environment:
   huatuo_dir: /opt/huatuo
   work_dir: /mnt/benchmark
-images_file: images.lock.yaml
 defaults:
   rounds: 10
   order: swap_each_round
@@ -13,7 +12,7 @@ benchmarks:
   - name: redis
     load: server
     tool: docker
-    image: docker.io/library/redis:7.2.5@sha256:3aaec283e6e593bde528077d60280ac1589887067a39273348860837c9346d7e
+    image: redis:7.2.5
     command: redis-server
     cpus: 0-3
     args:
@@ -24,7 +23,7 @@ benchmarks:
   - name: memtier
     load: loadgen
     tool: docker
-    image: docker.io/redislabs/memtier_benchmark@sha256:f7bf8bb665100443e5737a02cf0ce0566d731084aafd2fe76d5e3a38f3a95d7b
+    image: redislabs/memtier_benchmark:2.6.2
     cpus: 4-7
     args:
     - --server={redis_host}
@@ -63,7 +62,7 @@ benchmarks:
   - name: elasticsearch
     load: server
     tool: docker
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.5@sha256:8870d5b7b86235fa790c9112464f5fd3b693f89d73e757a630f8b5cda350f95b
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.5
     cpus: 0-3
     command: bash
     args:
@@ -106,7 +105,7 @@ benchmarks:
   - name: etcd
     load: server
     tool: docker
-    image: registry.k8s.io/etcd:3.5.24-0@sha256:251e7e490f64859d329cd963bc879dc04acf3d7195bb52c4c50b4a07bedf37d6
+    image: registry.k8s.io/etcd:3.5.24-0
     cpus: 0-3
     command: /usr/local/bin/etcd
     args:
@@ -165,7 +164,7 @@ benchmarks:
   - name: jobmanager
     load: server
     tool: docker
-    image: docker.io/library/flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e
+    image: flink:1.20.1-scala_2.12-java17
     command: jobmanager
     cpus: 6-7
     args:
@@ -179,7 +178,7 @@ benchmarks:
   - name: taskmanager
     load: server
     tool: docker
-    image: docker.io/library/flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e
+    image: flink:1.20.1-scala_2.12-java17
     command: taskmanager
     cpus: 0-3
     args:
@@ -222,7 +221,7 @@ benchmarks:
   - name: ray
     load: server
     tool: docker
-    image: docker.io/rayproject/ray:2.40.0-py311-cpu@sha256:da2ab547a46505118fffd27690638b90e85297dc40dffbd0aaf6b3e868bc11e1
+    image: rayproject/ray:2.40.0-py311-cpu
     cpus: 0-3
     command: python
     args:
@@ -263,7 +262,7 @@ benchmarks:
   - name: nats
     load: server
     tool: docker
-    image: docker.io/library/nats:2.10.24-alpine@sha256:fd981e2ab99000964bd15286054e61fcc445732fd907db039f260fc0b824b314
+    image: nats:2.10.24-alpine
     cpus: 0-3
     command: nats-server
     args:

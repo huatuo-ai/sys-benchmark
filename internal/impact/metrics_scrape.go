@@ -44,7 +44,7 @@ var scrapeChartRules = chartRules{
 			unit:        "MiB",
 		},
 	},
-	defaults:       config.ChartConfig{Charts: []config.ChartSpec{}},
+	defaults:       config.ChartConfig{Charts: []config.ChartSpec{{XAxis: "round", Metrics: []string{"ops", "p99", "cpu", "rss"}, Layout: config.LayoutPanels}}},
 	baselineLabel:  "No active scraping",
 	candidateLabel: "Periodic scraping",
 }

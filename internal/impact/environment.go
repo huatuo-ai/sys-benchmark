@@ -78,6 +78,24 @@ type environmentField struct {
 	value string
 }
 
+// Old archives may identify a binary by its fingerprint alone.
+func softwareIdentity(version, commit, fingerprint string) string {
+	var parts []string
+	if available(version) != missing {
+		parts = append(parts, version)
+	}
+	if commit != "" {
+		parts = append(parts, "commit "+commit)
+	}
+	if len(parts) == 0 {
+		if digest, _, ok := strings.Cut(fingerprint, "  "); ok {
+			return "SHA-256 " + digest
+		}
+		return missing
+	}
+	return strings.Join(parts, "，")
+}
+
 func environment(m *result.Manifest) []environmentField {
 	h, sw := m.Hardware, m.Software
 	cpu := h["CPU / NUMA"]
@@ -170,9 +188,20 @@ func environment(m *result.Manifest) []environmentField {
 			commit = commit[i+2:]
 		}
 	}
+	toolHash, componentHash := sw[tool+" SHA-256"], sw[component+" SHA-256"]
+	if m.Plan.Name == "iotracing" {
+		for _, program := range m.Plan.Programs {
+			switch program.Load {
+			case config.LoadGenerator:
+				toolHash = sw[program.Name+" SHA-256"]
+			case config.LoadFactor:
+				componentHash = sw[program.Name+" SHA-256"]
+			}
+		}
+	}
 	return append(description,
-		environmentField{"负载工具", tool + " " + available(strings.TrimPrefix(version, tool+"-"))},
-		environmentField{"华佗版本", available(field(sw[component], "version", ":")) + "，commit " + available(commit)},
+		environmentField{"测试工具", tool + " " + softwareIdentity(strings.TrimPrefix(version, tool+"-"), "", toolHash)},
+		environmentField{"华佗版本", softwareIdentity(field(sw[component], "version", ":"), commit, componentHash)},
 		environmentField{binaryName, available(strings.Join(build, " ")) + "，commit " + revision})
 }
 

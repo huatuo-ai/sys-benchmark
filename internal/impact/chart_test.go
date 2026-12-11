@@ -182,7 +182,7 @@ func TestScrapeRounds(t *testing.T) {
 	}
 
 	defaults, _ := chartsFor(t, plan, differences)
-	if len(defaults) != 0 {
+	if len(defaults) != len(spec.Metrics) {
 		t.Fatalf("unexpected default charts: %v", defaults)
 	}
 

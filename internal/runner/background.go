@@ -124,11 +124,8 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	}
 
 	if len(plan.Images) > 0 {
-		images, err := yaml.Marshal(plan.Images)
-		if err != nil {
-			return "", err
-		}
-		if err = os.WriteFile(filepath.Join(dir, "images.lock.yaml"), images, 0600); err != nil {
+		images := strings.Join(plan.Images, "\n") + "\n"
+		if err = os.WriteFile(filepath.Join(dir, "images.lock"), []byte(images), 0600); err != nil {
 			return "", err
 		}
 	}

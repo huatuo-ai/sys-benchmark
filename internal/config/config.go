@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -64,7 +65,7 @@ func Load(path string) (Config, error) {
 	if err := decodeYAML(path, &cfg); err != nil {
 		return cfg, err
 	}
-	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.HuatuoDir} {
+	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.HuatuoDir, &cfg.ImagesFile} {
 		if *dir != "" && !filepath.IsAbs(*dir) {
 			abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), *dir))
 			if err != nil {
@@ -81,16 +82,6 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Environment.ResultsDir == "" {
 		cfg.Environment.ResultsDir = filepath.Join(cfg.Environment.WorkDir, "runs")
-	}
-	if cfg.ImagesFile == "" {
-		cfg.ImagesFile = filepath.Join(filepath.Dir(path), "configs/images.lock.yaml")
-	} else if !filepath.IsAbs(cfg.ImagesFile) {
-		cfg.ImagesFile = filepath.Join(filepath.Dir(path), cfg.ImagesFile)
-	}
-	imagesPath, err := filepath.Abs(cfg.ImagesFile)
-	cfg.ImagesFile = imagesPath
-	if err != nil {
-		return cfg, err
 	}
 	return cfg, nil
 }
@@ -111,4 +102,26 @@ func decodeYAML(path string, dst any) error {
 		return fmt.Errorf("expected a single YAML document in %s", path)
 	}
 	return nil
+}
+
+// readImages also accepts YAML lists referenced by existing benchmark configurations.
+func readImages(path string) ([]string, error) {
+	switch filepath.Ext(path) {
+	case ".yaml", ".yml":
+		var images []string
+		err := decodeYAML(path, &images)
+		return images, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var images []string
+	for line := range strings.SplitSeq(string(content), "\n") {
+		image := strings.Trim(line, " \t\r")
+		if image != "" && !strings.HasPrefix(image, "#") {
+			images = append(images, image)
+		}
+	}
+	return images, nil
 }

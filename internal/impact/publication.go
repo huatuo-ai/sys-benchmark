@@ -143,6 +143,10 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 		return (&url.URL{Path: path}).EscapedPath()
 	}
 
+	rules, err := rulesForScenario(m.Plan.Name)
+	if err != nil {
+		return nil, err
+	}
 	var gallery string
 	requested := override
 	var archived *config.ChartConfigSnapshot
@@ -165,10 +169,6 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 			snapshot.UserSpecified = archived.UserSpecified
 		}
 
-		rules, err := rulesForScenario(m.Plan.Name)
-		if err != nil {
-			return nil, err
-		}
 		charts, notes, err := buildCharts(&rules, data, &snapshot)
 		if err != nil {
 			return nil, err
@@ -182,20 +182,18 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 		if err != nil {
 			return nil, err
 		}
-		configLink := "charts.yaml"
 		if archiveRoot != "." {
-			configLink, err = writeAsset(outputDir, "yaml", content, mode)
+			_, err = writeAsset(outputDir, "yaml", content, mode)
 		} else if mode == publishCharts && archived == nil {
-			err = atomicWrite(filepath.Join(outputDir, configLink), content)
+			err = atomicWrite(filepath.Join(outputDir, "charts.yaml"), content)
 		}
 		if err != nil {
 			return nil, err
 		}
-		gallery += "\n[生效绘图配置](" + configLink + ")\n"
 	}
 
 	var markdown bytes.Buffer
-	writeMarkdown(&markdown, &m, &s, data, gallery, archiveLink)
+	writeMarkdown(&markdown, &m, &s, data, &rules, gallery, archiveLink)
 	return markdown.Bytes(), nil
 }
 

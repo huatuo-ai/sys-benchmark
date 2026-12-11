@@ -170,8 +170,8 @@ func ExpandPrograms(programs []Program) ([]Combination, error) {
 			return nil, fmt.Errorf("program %s: tool is required", p.Name)
 		}
 		if p.Tool == "docker" {
-			if p.Image == "" || !strings.Contains(p.Image, "/") || strings.ContainsAny(p.Image, " \t\r\n") || (!strings.Contains(p.Image, "@sha256:") && !strings.Contains(p.Image[strings.LastIndex(p.Image, "/")+1:], ":")) {
-				return nil, fmt.Errorf("program %s: use a complete image reference with tag or digest", p.Name)
+			if !imageReferencePattern.MatchString(p.Image) {
+				return nil, fmt.Errorf("program %s: use an image name with a tag or digest", p.Name)
 			}
 		} else if p.Image != "" || p.Command != "" {
 			return nil, fmt.Errorf("program %s: image and command require tool docker", p.Name)
@@ -279,6 +279,7 @@ func ParseCPUs(value string) ([]int, error) {
 }
 
 var variablePattern = regexp.MustCompile(`\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
+var imageReferencePattern = regexp.MustCompile(`^([A-Za-z0-9._:/@-]+/)?[A-Za-z0-9._@-]+:[A-Za-z0-9._:@-]+$`)
 var programNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func Render(value string, variables map[string]string) (string, error) {

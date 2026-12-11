@@ -119,6 +119,10 @@ func (s *Session) Prepare(ctx context.Context) error {
 			return err
 		}
 		s.Manifest.Software[p.Name+" SHA-256"] = fingerprint
+		switch name := filepath.Base(binary); name {
+		case "fio", "iotracing":
+			s.Manifest.Software[name] = host.CommandOutput(ctx, binary, "--version")
+		}
 	}
 	s.workspace = &fio.Workspace{Archive: s.Recorder}
 	return s.workspace.Prepare(ctx)

@@ -117,22 +117,30 @@ func (p *Plan) resolvePrograms() error {
 		}
 	}
 	for _, prog := range p.Programs {
-		if prog.Tool == "docker" {
-			if p.Images == nil {
-				if err = decodeYAML(p.ImagesFile, &p.Images); err != nil {
-					return fmt.Errorf("read image list %s: %w", p.ImagesFile, err)
-				}
-				seen := map[string]bool{}
-				for _, image := range p.Images {
-					if image == "" || seen[image] {
-						return fmt.Errorf("empty or duplicate image in %s", p.ImagesFile)
-					}
-					seen[image] = true
-				}
-			}
+		if prog.Tool != "docker" {
+			continue
+		}
+		if p.ImagesFile == "" {
 			if !slices.Contains(p.Images, prog.Image) {
-				return fmt.Errorf("image %s is not listed in %s", prog.Image, p.ImagesFile)
+				p.Images = append(p.Images, prog.Image)
 			}
+			continue
+		}
+		if p.Images == nil {
+			p.Images, err = readImages(p.ImagesFile)
+			if err != nil {
+				return fmt.Errorf("read image list %s: %w", p.ImagesFile, err)
+			}
+			seen := map[string]bool{}
+			for _, image := range p.Images {
+				if !imageReferencePattern.MatchString(image) || seen[image] {
+					return fmt.Errorf("invalid or duplicate image %q in %s", image, p.ImagesFile)
+				}
+				seen[image] = true
+			}
+		}
+		if !slices.Contains(p.Images, prog.Image) {
+			return fmt.Errorf("image %s is not listed in %s", prog.Image, p.ImagesFile)
 		}
 	}
 	return nil

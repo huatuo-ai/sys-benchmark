@@ -66,24 +66,25 @@ grep -Fq 'No valid pair for this round' "runs/copy/${image}"
 
 # Export another selection independently of the archived snapshot.
 printf 'charts: []\n' >tables.yaml
-"${benchmark_bin}" status --impact-report fixture --output export --charts tables.yaml
-grep -Fq '(../runs/fixture/manifest.json)' export/report.md
-if grep -Fq '.svg)' export/report.md; then
+"${benchmark_bin}" status --impact-report fixture --output tables --charts tables.yaml
+grep -Fq '(../runs/fixture/manifest.json)' tables/report.md
+if grep -Fq '.svg)' tables/report.md; then
 	exit 1
 fi
 "${benchmark_bin}" status --impact-report fixture --output export
 cp export/report.md previous.md
-snapshot=$(sed -nE 's/^\[生效绘图配置\]\((charts\/[a-f0-9]+\.yaml)\)$/\1/p' previous.md)
+snapshots=(export/charts/*.yaml)
 # Changing the filter creates a new configuration asset. Block its publication.
 printf 'charts: [{x: round, metrics: [throughput], filter: {mode: read}}]\n' >read.yaml
 "${benchmark_bin}" status --impact-report fixture --charts read.yaml --output alternate
-next_snapshot=$(sed -nE 's/^\[生效绘图配置\]\((charts\/[a-f0-9]+\.yaml)\)$/\1/p' alternate/report.md)
+alternate_snapshots=(alternate/charts/*.yaml)
+next_snapshot=${alternate_snapshots[0]#alternate/}
 mkdir "export/${next_snapshot}"
 if "${benchmark_bin}" status --impact-report fixture --charts read.yaml --output export 2>publish-error.log; then
 	exit 1
 fi
 grep -Fq "${next_snapshot}" publish-error.log
 cmp previous.md export/report.md
-[[ -f export/${snapshot} ]]
+[[ -f ${snapshots[0]} ]]
 cmp "export/${image}" "runs/fixture/${image}"
 cmp runs/fixture/report.md runs/copy/report.md

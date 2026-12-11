@@ -1,0 +1,46 @@
+# Full 400-combination iotracing sweep on the process's available CPUs.
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+benchmarks:
+- name: iotracing
+  rounds: 3
+  order: swap_each_round
+  warmup: 2s
+  duration: 15s
+  programs:
+  - name: fio
+    load: loadgen
+    tool: fio
+    args:
+    - --name=huatuo-benchmark
+    - --ioengine=libaio
+    - --direct=1
+    - --directory={runtime_dir}/fio
+    - --filename_format=job.$jobnum
+    - --allow_file_create=0
+    - --cpus_allowed_policy=split
+    - --cpus_allowed={program_cpus}
+    - --group_reporting
+    - --randrepeat=1
+    - --randseed={round}
+    - --time_based
+    - --ramp_time={warmup_seconds}
+    - --runtime={duration_seconds}
+    - --output-format=json
+    - --output={raw_dir}/fio.json
+    matrix:
+      --numjobs: [2, 4, 8, 16]
+      --rw: [read, write, randread, randwrite]
+      --iodepth: [1, 2, 4, 8, 16]
+      --bs: [4k, 16k, 64k, 256k, 1m]
+  - name: iotracing
+    load: factor
+    tool: '{huatuo_dir}/bin/iotracing'
+    args:
+    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --device={device}
+    - --duration={capture_seconds}
+    - --output=json
+    - --max-process=4096
+    - --max-files-per-process=4096
