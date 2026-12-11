@@ -1,0 +1,273 @@
+// Copyright 2026 The HuaTuo Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package impact
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
+)
+
+type metricPairs struct {
+	baselineSum  float64
+	candidateSum float64
+	byRound      map[int]*result.Difference
+}
+
+func (p *metricPairs) means() (baseline, candidate float64) {
+	n := float64(len(p.byRound))
+	return p.baselineSum / n, p.candidateSum / n
+}
+
+type caseComparison struct {
+	caseNumber      int
+	io              config.IOCase
+	conditions      map[string]dimensionValue
+	skipReason      string
+	byArchiveMetric map[string]*metricPairs
+}
+
+type runComparison struct {
+	plannedRounds int
+	cases         []caseComparison
+}
+
+func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, error) {
+	cases := m.Plan.Cases
+	if len(cases) == 0 && m.Plan.Name == "iotracing" {
+		c, err := config.DescribeIO(m.Plan.Args)
+		if err != nil {
+			return nil, err
+		}
+		cases = []config.IOCase{c}
+	}
+
+	data := &runComparison{
+		plannedRounds: m.Plan.Rounds,
+		cases:         make([]caseComparison, max(1, len(cases))),
+	}
+	for i := range data.cases {
+		row := &data.cases[i]
+		row.caseNumber = i + 1
+		row.skipReason = m.Skipped[i+1]
+		row.byArchiveMetric = make(map[string]*metricPairs)
+		if len(cases) > 0 {
+			row.io = cases[i]
+			row.conditions = ioConditions(cases[i])
+		}
+	}
+
+	for i := range s.Differences {
+		d := &s.Differences[i]
+		number := d.Case
+		if number == 0 && len(m.Plan.Cases) == 0 {
+			number = 1
+		}
+		if number < 1 || number > len(data.cases) || d.Round < 1 || d.Round > data.plannedRounds {
+			return nil, fmt.Errorf("invalid archived case %d round %d", d.Case, d.Round)
+		}
+
+		row := &data.cases[number-1]
+		pairs := row.byArchiveMetric[d.Metric]
+		if pairs == nil {
+			pairs = &metricPairs{byRound: make(map[int]*result.Difference)}
+			row.byArchiveMetric[d.Metric] = pairs
+		}
+		if _, exists := pairs.byRound[d.Round]; exists {
+			return nil, fmt.Errorf("duplicate case %d round %d metric %q", number, d.Round, d.Metric)
+		}
+		if row.skipReason != "" {
+			return nil, fmt.Errorf("archived measurement in skipped case %d", number)
+		}
+
+		pairs.byRound[d.Round] = d
+		pairs.baselineSum += d.Baseline
+		pairs.candidateSum += d.Candidate
+		if math.IsInf(pairs.baselineSum, 0) || math.IsInf(pairs.candidateSum, 0) {
+			return nil, fmt.Errorf("paired sum overflows in case %d round %d metric %q", number, d.Round, d.Metric)
+		}
+	}
+
+	return data, nil
+}
+
+func change(base, candidate float64) string {
+	if base == 0 {
+		return "基线为零"
+	}
+	return fmt.Sprintf("%+.2f%%", (candidate-base)/base*100)
+}
+
+func modeName(mode string) string {
+	switch mode {
+	case "randread":
+		return "随机读"
+	case "read":
+		return "顺序读"
+	case "randwrite":
+		return "随机写"
+	case "write":
+		return "顺序写"
+	}
+	return mode
+}
+
+func blockLabel(s string) string {
+	n, err := config.ParseBlockBytes(s)
+	if err != nil {
+		return s
+	}
+
+	return formatBlockBytes(n)
+}
+
+func ioLabels(mode, metric string) (string, string) {
+	modeLabel := modeName(mode)
+	direction, unit, ok := strings.Cut(metric, " ")
+	name, known := map[string]string{"read": "读", "write": "写", "trim": "TRIM"}[direction]
+	if !ok || !known {
+		return modeLabel, metric
+	}
+	switch unit {
+	case "IOPS", "MiB/s":
+	case "clat P99 ms":
+		unit = "P99（ms）"
+	default:
+		return modeLabel, metric
+	}
+	base, _, _ := strings.Cut(mode, ":")
+	if strings.TrimPrefix(base, "rand") != direction {
+		modeLabel += "（" + name + "）"
+	}
+	return modeLabel, unit
+}
+
+func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison) {
+	storage := m.Plan.Name == "iotracing"
+	if storage {
+		throughputTable(b, data)
+	}
+	fmt.Fprint(b, "\n### 实测明细\n\n")
+	test := "对比测试"
+	prefix := ""
+	divider := ""
+	if storage {
+		test = "iotracing测试"
+		prefix = " 测试模式 | 队列深度 | 块大小 | jobs 数 |"
+		divider = "---|---:|---|---:|"
+	}
+	fmt.Fprintf(b, "|%s 有效配对 | 指标 | 基线测试 | %s | 影响变化 |\n|%s---:|---|---:|---:|---:|\n", prefix, test, divider)
+	for _, row := range data.cases {
+		c := row.io
+		writeRow := func(metric string, count int, values string) {
+			fmt.Fprint(b, "|")
+			if storage {
+				var mode string
+				mode, metric = ioLabels(c.Mode, metric)
+				fmt.Fprintf(b, " %s | %d | %s | %d |", cell(mode), c.Depth, cell(row.conditions["block_size"].label), c.Jobs)
+			}
+			fmt.Fprintf(b, " %d/%d | %s | %s |\n", count, m.Plan.Rounds, cell(metric), values)
+		}
+		for _, metric := range keys(row.byArchiveMetric) {
+			v := row.byArchiveMetric[metric]
+			base, candidate := v.means()
+			values := fmt.Sprintf("%.4f | %.4f | %+.4f（%s）", base, candidate, candidate-base, change(base, candidate))
+			writeRow(metric, len(v.byRound), values)
+		}
+		for _, d := range []string{"read", "write", "trim"} {
+			if row.byArchiveMetric[d+" IOPS"] != nil && row.byArchiveMetric[d+" clat P99 ms"] == nil {
+				writeRow(d+" clat P99 ms", 0, "— | — | fio 未返回该方向的 P99")
+			}
+		}
+		if len(row.byArchiveMetric) == 0 {
+			note := row.skipReason
+			if note == "" {
+				note = "未获得有效配对"
+			}
+			writeRow(note, 0, "— | — | —")
+		}
+	}
+	fmt.Fprint(b, "\n两组取同一批有效配对的算术平均。影响变化为测试均值减基线均值，括号内为相对基线均值的百分比。P99 为各轮正式窗口延迟 P99 的均值。\n")
+	if !storage {
+		fmt.Fprint(b, "\n| 轮次 | 组别 | 实际观测 |\n|---:|---|---|\n")
+		for _, row := range s.Samples {
+			fmt.Fprintf(b, "| %d | %s | %s |\n", row.Round, row.Group, cell(strings.TrimSpace(row.Evidence+" "+row.Error)))
+		}
+	}
+}
+
+func throughputTable(b *bytes.Buffer, data *runComparison) {
+	type row struct {
+		mode        string
+		depth, jobs int
+	}
+	var rows []row
+	var blocks []string
+	cells := make(map[row]map[string]string)
+	for _, combo := range data.cases {
+		c := combo.io
+		r := row{
+			mode:  c.Mode,
+			depth: c.Depth,
+			jobs:  c.Jobs,
+		}
+		if cells[r] == nil {
+			rows = append(rows, r)
+			cells[r] = make(map[string]string)
+		}
+		block := combo.conditions["block_size"].label
+		if !slices.Contains(blocks, block) {
+			blocks = append(blocks, block)
+		}
+		label := "未测"
+		var base, candidate float64
+		measured := false
+		for _, metric := range []string{"read MiB/s", "write MiB/s", "trim MiB/s"} {
+			if v := combo.byArchiveMetric[metric]; v != nil {
+				base += v.baselineSum
+				candidate += v.candidateSum
+				measured = true
+			}
+		}
+		switch {
+		case measured:
+			label = change(base, candidate)
+		case combo.skipReason != "":
+			label = "跳过（" + cell(combo.skipReason) + "）"
+		}
+		cells[r][block] = label
+	}
+	fmt.Fprint(b, "\n### 吞吐影响总表\n\n| 测试模式 | 队列深度 | jobs 数 |")
+	for _, block := range blocks {
+		fmt.Fprintf(b, " %s |", cell(block))
+	}
+	fmt.Fprint(b, "\n|---|---:|---:|"+strings.Repeat("---:|", len(blocks))+"\n")
+	for _, r := range rows {
+		fmt.Fprintf(b, "| %s | %d | %d |", cell(modeName(r.mode)), r.depth, r.jobs)
+		for _, block := range blocks {
+			label, ok := cells[r][block]
+			if !ok {
+				label = "未计划"
+			}
+			fmt.Fprintf(b, " %s |", label)
+		}
+		fmt.Fprintln(b)
+	}
+}

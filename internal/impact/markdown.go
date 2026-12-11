@@ -1,0 +1,188 @@
+// Copyright 2026 The HuaTuo Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package impact
+
+import (
+	"bytes"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
+)
+
+func cell(value string) string {
+	return strings.NewReplacer("|", "\\|", "\n", "；", "\r", "").Replace(strings.TrimSpace(value))
+}
+
+func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison, gallery string, archiveLink func(string) string) {
+	title := m.Plan.Name + " 性能测试报告"
+	if m.Plan.Name == "iotracing" {
+		title = "iotracing 性能影响测试报告"
+	}
+	fmt.Fprintf(b, "# %s\n\n运行编号 %s，开始时间 %s。\n", title, m.ID, m.Started.Format("2006-01-02T15:04:05Z07:00"))
+	fmt.Fprint(b, "\n## 1. 测试环境\n\n| 项目 | 配置 |\n|---|---|\n")
+	for _, field := range environment(m) {
+		for value := range strings.SplitSeq(strings.TrimSpace(field.value), "\n") {
+			fmt.Fprintf(b, "| %s | %s |\n", cell(field.name), cell(value))
+		}
+	}
+	fmt.Fprintf(b, "\n## 2. 测试方法\n\n每个组合 %d 轮，每组预热 %s，正式测量 %s。轮内配对，逐轮交换先后。\n\n基线测试为%s。对比条件为%s。\n", m.Plan.Rounds, m.Plan.Warmup, m.Plan.Duration, m.Baseline, m.Candidate)
+	if m.Plan.StorageMode != "" {
+		fmt.Fprintf(b, "\n- 存储模式　%s", cell(string(m.Plan.StorageMode)))
+	}
+	for _, key := range []string{"CPU 分配顺序", "cpu", "device", "测试文件", "背景容器数", "Redis 地址", "抓取间隔"} {
+		if value := m.Resources[key]; value != "" {
+			label := key
+			switch key {
+			case "cpu":
+				label = "绑定 CPU"
+			case "device":
+				label = "追踪设备号"
+			}
+			fmt.Fprintf(b, "\n- %s　%s", label, cell(value))
+		}
+	}
+	fmt.Fprintf(b, "\n\n复现命令为 `huatuo-benchmark run %s`。[生效配置](%s) · [各轮完整命令](%s)\n", m.Plan.Name, archiveLink("bench.yaml"), archiveLink("manifest.json"))
+	if len(m.Plan.Cases) > 0 {
+		matrixMethod(b, m)
+	}
+	method(b, m, s)
+	fmt.Fprint(b, "\n## 3. 结果分析\n")
+	if s.Error != "" {
+		fmt.Fprintf(b, "\n失败原因　%s\n", cell(s.Error))
+	}
+	b.WriteString(gallery)
+	analysisTables(b, m, s, data)
+	fmt.Fprintf(b, "\n[逐组样本](%s) · [原始输出](%s) · [汇总数据](%s)\n", archiveLink("samples.jsonl"), archiveLink("raw/"), archiveLink("result.json"))
+}
+
+// List the planned values; the summary table shows which tuples were selected.
+func matrixMethod(b *bytes.Buffer, m *result.Manifest) {
+	var modes, blocks, depths, jobs []string
+	add := func(list *[]string, value string) {
+		if !slices.Contains(*list, value) {
+			*list = append(*list, value)
+		}
+	}
+	for _, c := range m.Plan.Cases {
+		add(&modes, modeName(c.Mode))
+		add(&blocks, blockLabel(c.Block))
+		add(&depths, strconv.Itoa(c.Depth))
+		add(&jobs, strconv.Itoa(c.Jobs))
+	}
+	fmt.Fprintf(b, "\n计划 %d 个 I/O 组合。\n\n- 测试模式　%s\n- 每 job 队列深度　%s\n- 块大小　%s\n- jobs 数　%s\n", len(m.Plan.Cases), strings.Join(modes, "、"), strings.Join(depths, "、"), strings.Join(blocks, "、"), strings.Join(jobs, "、"))
+}
+
+// Show the first measured combination, with complete commands available in the manifest.
+func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
+	first := 0
+	for _, cmd := range m.Commands {
+		if cmd.Round == 1 {
+			first = cmd.Case
+			break
+		}
+	}
+	if first > 0 && first <= len(m.Plan.Cases) {
+		c := m.Plan.Cases[first-1]
+		fmt.Fprintf(b, "\n首轮示例取组合 %d（%s，%s，QD %d，%d jobs）。\n", first, c.Mode, c.Block, c.Depth, c.Jobs)
+	}
+	candidate := "影响测试示例"
+	if m.Plan.Name != "iotracing" {
+		candidate = "第一轮对比测试"
+	}
+	for _, group := range []struct{ key, title string }{
+		{
+			key:   "",
+			title: "环境准备",
+		}, {
+			key:   "baseline",
+			title: "基线测试示例",
+		}, {
+			key:   "candidate",
+			title: candidate,
+		},
+	} {
+		var lines []string
+		for _, cmd := range m.Commands {
+			if cmd.Group != group.key || cmd.Round > 1 || cmd.Round == 1 && cmd.Case != first {
+				continue
+			}
+			line := commandLine(cmd.Argv)
+			if len(cmd.Argv) > 0 {
+				switch filepath.Base(cmd.Argv[0]) {
+				case "iotracing":
+					line += " &\ntracer_pid=$!\n# 执行器等待 iotracing: capture ready 后启动 fio"
+				case "huatuo-bamai":
+					line += " &\nbamai_pid=$!\n# 执行器等待 /readyz 就绪后运行负载"
+				}
+			}
+			lines = append(lines, line)
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		finished := false
+		for _, sample := range s.Samples {
+			if sample.Case == first && sample.Round == 1 && sample.Group == group.key && sample.Error == "" {
+				finished = true
+				break
+			}
+		}
+		if finished && group.key == "candidate" && m.Plan.Name == "iotracing" {
+			lines = append(lines, "kill -TERM \"$tracer_pid\"", "wait \"$tracer_pid\"")
+		}
+		if finished && group.key != "" && m.Plan.Name == "metrics.scrape" {
+			lines = append(lines, "# 正式窗口内同步记录 CPU、RSS 和本组抓取证据", "kill -TERM \"$bamai_pid\"", "wait \"$bamai_pid\"")
+		}
+		if group.key == "" && m.Plan.Name == "iotracing" && m.Resources["loop direct IO"] == "enabled" {
+			lines = append([]string{"# 执行器创建私有工作目录、4 GiB 稀疏镜像和挂载点"}, lines...)
+			if m.Schema == 1 {
+				lines = append(lines, "# 核对 loop direct I/O 后，执行器预写并同步私有测试文件")
+			} else {
+				lines = append(lines, "# 核对 loop direct I/O 后，执行器预写并同步每个 job 的 64 MiB 数据文件")
+			}
+		}
+		fmt.Fprintf(b, "\n### %s\n\n```sh\n%s\n```\n", group.title, strings.Join(lines, "\n"))
+	}
+}
+
+var plainWord = regexp.MustCompile(`^[a-zA-Z0-9_./=,:+-]+$`)
+
+// Wrap long argument lists at shell word boundaries without changing argv.
+func commandLine(argv []string) string {
+	var b strings.Builder
+	width := 0
+	for i, word := range argv {
+		if !plainWord.MatchString(word) {
+			word = "'" + strings.ReplaceAll(word, "'", "'\"'\"'") + "'"
+		}
+		if i > 0 {
+			if width+len(word) > 96 {
+				b.WriteString(" " + string('\\') + "\n    ")
+				width = 4
+			} else {
+				b.WriteByte(' ')
+				width++
+			}
+		}
+		b.WriteString(word)
+		width += len(word)
+	}
+	return b.String()
+}

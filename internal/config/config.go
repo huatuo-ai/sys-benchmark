@@ -1,0 +1,95 @@
+// Copyright 2026 The HuaTuo Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Environment struct {
+	RedisAddress   string `yaml:"redis_address,omitempty" json:"redis_address,omitempty"`
+	KubernetesNode string `yaml:"kubernetes_node,omitempty" json:"kubernetes_node,omitempty"`
+	HuatuoDir      string `yaml:"huatuo_dir" json:"huatuo_dir"`
+	WorkDir        string `yaml:"work_dir" json:"work_dir"`
+	ResultsDir     string `yaml:"results_dir" json:"results_dir"`
+}
+
+type Settings struct {
+	Rounds   *int           `yaml:"rounds"`
+	Order    *string        `yaml:"order"`
+	Warmup   *time.Duration `yaml:"warmup"`
+	Duration *time.Duration `yaml:"duration"`
+}
+
+type entry struct {
+	StorageMode    *StorageMode   `yaml:"storage_mode,omitempty"`
+	Matrix         Matrix         `yaml:"matrix,omitempty"`
+	ScrapeInterval *time.Duration `yaml:"scrape_interval,omitempty"`
+	Name           string         `yaml:"name"`
+	Tool           *string        `yaml:"tool"`
+	Args           *[]string      `yaml:"args,omitempty"`
+	Settings       `yaml:",inline"`
+}
+
+type Config struct {
+	Environment Environment `yaml:"environment"`
+	Defaults    Settings    `yaml:"defaults,omitempty"`
+	Scenarios   []entry     `yaml:"scenarios"`
+}
+
+func Load(path string) (Config, error) {
+	var cfg Config
+	if err := decodeYAML(path, &cfg); err != nil {
+		return cfg, err
+	}
+	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.HuatuoDir} {
+		if *dir != "" && !filepath.IsAbs(*dir) {
+			abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), *dir))
+			if err != nil {
+				return cfg, err
+			}
+			*dir = abs
+		}
+	}
+	if cfg.Environment.ResultsDir == "" {
+		return cfg, errors.New("environment.results_dir is required")
+	}
+	return cfg, nil
+}
+
+func decodeYAML(path string, dst any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err = dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err = dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("expected a single YAML document in %s", path)
+	}
+	return nil
+}

@@ -1,0 +1,15 @@
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+  results_dir: /var/lib/huatuo-benchmark/runs
+
+defaults:
+  rounds: 3
+  order: swap_each_round
+
+scenarios:
+  - name: iotracing
+    storage_mode: host_file
+    warmup: 2s
+    duration: 15s
+    tool: fio

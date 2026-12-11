@@ -1,0 +1,35 @@
+{
+  "ALL STATS": {
+    "Runtime": {
+      "Start time": 1796874286856,
+      "Finish time": 1796874288413,
+      "Total duration": 1557,
+      "Time unit": "MILLISECONDS",
+      "Interrupted": "false",
+      "Unanswered requests": 0
+    },
+    "Totals": {
+      "Count": 1000,
+      "Ops/sec": 642.44,
+      "Hits/sec": 0,
+      "Misses/sec": 583.98,
+      "Connection Errors/sec": 0,
+      "Connection Errors": 0,
+      "Latency": 1.48,
+      "Average Latency": 1.48,
+      "Accumulated Latency": 1479,
+      "Min Latency": 0.968,
+      "Max Latency": 50.687,
+      "KB/sec": 27.26,
+      "KB/sec RX/TX": 27.26,
+      "KB/sec RX": 3.14,
+      "KB/sec TX": 24.12,
+      "Percentile Latencies": {
+        "p99.00": 9.279,
+        "Histogram log format": {
+          "Compressed Histogram": "HISTFAAAAJN4nJNpmSzMwMDQxgABTFCaC0QoH3ZjsP8AEfjIyMTJxMTCzMLExMTGxcPFJyEiI6eiYqRlFuSjYGagY6Bi4WChoqWmpQXEOhpSMlpySnIaKjJmcmJiPCICEixMHByMbEwg7WCCnYmVCWSiKAsrkzaQB2SDGK8ZmXYzMgkyMQKFmZlAGMRiZOJlEmaay8IEAD+9EC8="
+        }
+      }
+    }
+  }
+}
