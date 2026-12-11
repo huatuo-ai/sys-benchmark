@@ -29,20 +29,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
+
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
 	"github.com/huatuo-ai/sys-benchmark/internal/huatuo"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
-	"github.com/huatuo-ai/sys-benchmark/internal/workload"
+	"github.com/huatuo-ai/sys-benchmark/workloads/redis"
 )
 
 func Defaults() config.Plan {
 	return config.Plan{
 		Name:           "metrics.scrape",
-		Revision:       1,
+		Revision:       2,
 		Tool:           "memtier_benchmark",
 		Rounds:         3,
 		Order:          "swap_each_round",
@@ -60,6 +60,7 @@ type Session struct {
 	url        string
 	ticks      float64
 	containers []string
+	factorArgs []string
 }
 
 // containers enumerates the live containers on a standalone Linux node.
@@ -126,7 +127,13 @@ func containers(ctx context.Context, node string) ([]string, error) {
 func (s *Session) Prepare(ctx context.Context) error {
 	p := s.Manifest.Plan
 	var err error
-	s.memtier, err = exec.LookPath(p.Tool)
+	clientTool := p.Tool
+	for _, program := range p.Programs {
+		if program.Load == config.LoadGenerator {
+			clientTool = program.Tool
+		}
+	}
+	s.memtier, err = exec.LookPath(clientTool)
 	if err != nil {
 		return err
 	}
@@ -221,10 +228,61 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 	if err = probe.Close(); err != nil {
 		return err
 	}
-	args := []string{s.bamai, "--config-dir", s.Dir, "--config", "huatuo-bamai.conf", "--bpf-dir", filepath.Join(p.Environment.HuatuoDir, "bpf"), "--tools-bin-dir", filepath.Join(p.Environment.HuatuoDir, "bin"), "--region", "benchmark", "--disable-storage"}
-	if p.Environment.KubernetesNode == "" {
-		args = append(args, "--disable-kubelet")
+	variables := map[string]string{"huatuo_dir": p.Environment.HuatuoDir, "run_dir": s.Dir, "raw_dir": raw, "run_id": s.Manifest.ID}
+	var server config.Program
+	var client config.Program
+	var factor config.Program
+	for _, program := range p.Combinations[sample.Case-1].Programs {
+		switch program.Load {
+		case config.LoadServer:
+			server = program
+		case config.LoadGenerator:
+			client = program
+		case config.LoadFactor:
+			factor = program
+		}
 	}
+	args := []string{s.bamai}
+	for _, arg := range server.Args {
+		value, renderErr := config.Render(arg, variables)
+		if renderErr != nil {
+			return renderErr
+		}
+		args = append(args, value)
+	}
+	if server.CPUs != "" {
+		cpu, err := host.CPUSet(server.CPUs)
+		if err != nil {
+			return err
+		}
+		args = append([]string{"taskset", "-c", cpu}, args...)
+	}
+	s.factorArgs = nil
+	if sample.Group == "candidate" {
+		tool, err := config.Render(factor.Tool, variables)
+		if err != nil {
+			return err
+		}
+		s.factorArgs = []string{tool}
+		for _, arg := range factor.Args {
+			value, err := config.Render(arg, variables)
+			if err != nil {
+				return err
+			}
+			s.factorArgs = append(s.factorArgs, value)
+		}
+		if factor.CPUs != "" {
+			cpu, err := host.CPUSet(factor.CPUs)
+			if err != nil {
+				return err
+			}
+			s.factorArgs = append([]string{"taskset", "-c", cpu}, s.factorArgs...)
+		}
+		if err = s.Record(sample.Round, sample.Group, s.factorArgs); err != nil {
+			return err
+		}
+	}
+
 	if err = s.Record(sample.Round, sample.Group, args); err != nil {
 		return err
 	}
@@ -243,69 +301,58 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 		return err
 	}
 	defer func() {
-		cleanErr := Cleanup(context.WithoutCancel(ctx), s.Manifest)
+		cleanErr := redis.Cleanup(context.WithoutCancel(ctx), s.Manifest)
 		err = errors.Join(err, cleanErr, result.Save(filepath.Join(s.Dir, "manifest.json"), s.Manifest))
 	}()
-	common := []string{"--server=" + redisHost, "--port=" + redisPort, "--key-prefix=" + prefix, "--key-minimum=1", "--key-maximum=" + strconv.Itoa(maxKey), "--expiry-range=86400-86400"}
-	size := "--data-size=64"
-	for _, arg := range p.Args {
-		if strings.HasPrefix(arg, "--data-size=") {
-			size = arg
-		}
-	}
-	preload := append(slices.Clone(common), "--threads=1", "--clients=1", "--requests="+strconv.Itoa(maxKey), "--ratio=1:0", "--key-pattern=S:S", size)
-	start := func(loadCtx context.Context, stage string, args []string) (*exec.Cmd, error) {
-		if err := s.Record(sample.Round, sample.Group, append([]string{s.memtier}, args...)); err != nil {
-			return nil, err
-		}
-		log, err := os.Create(filepath.Join(raw, stage+".log"))
+	variables["redis_host"] = redisHost
+	variables["redis_port"] = redisPort
+	variables["redis_prefix"] = prefix
+	variables["phase_seconds"] = strconv.FormatInt(int64(p.Duration/time.Second), 10)
+	variables["duration_seconds"] = variables["phase_seconds"]
+	variables["warmup_seconds"] = strconv.FormatInt(int64(p.Warmup/time.Second), 10)
+	variables["round"] = strconv.Itoa(sample.Round)
+	variables["runtime_dir"] = filepath.Join(s.Dir, "runtime")
+	var clientArgs []string
+	for _, arg := range client.Args {
+		value, err := config.Render(arg, variables)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		defer log.Close()
-		cmd := exec.CommandContext(loadCtx, s.memtier, args...)
-		cmd.Stdout, cmd.Stderr = log, log
-		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-		return cmd, cmd.Start()
+		clientArgs = append(clientArgs, value)
 	}
-	loadCtx, cancel := context.WithTimeout(ctx, p.Duration+p.Warmup+2*time.Minute)
+	database, err := redis.Describe(clientArgs, p.Environment.RedisAddress)
+	if err != nil {
+		return err
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, p.Warmup+p.Duration+2*time.Minute)
 	defer cancel()
 	if err = phase("Redis 数据准备"); err != nil {
 		return err
 	}
-	cmd, err := start(loadCtx, "prefill", preload)
-	if err != nil {
+	if err = database.Ready(loadCtx); err != nil {
 		return err
 	}
-	if err = cmd.Wait(); err != nil {
-		return fmt.Errorf("prefill Redis: %w (see %s/prefill.log)", err, sample.Raw)
+	if err = database.Prepare(loadCtx); err != nil {
+		return err
 	}
-	common = append(common, p.Args...)
 	if p.Warmup > 0 {
 		if err = phase("Redis 预热"); err != nil {
 			return err
 		}
-		cmd, err = start(loadCtx, "warmup", append(slices.Clone(common), fmt.Sprintf("--test-time=%d", p.Warmup/time.Second)))
-		if err != nil {
+		variables["phase_seconds"] = strconv.FormatInt(int64(p.Warmup/time.Second), 10)
+		if _, err = redis.Run(loadCtx, s.Recorder, nil, client, variables, sample.Round, sample.Group, filepath.Join(raw, "warmup"), redis.Warmup); err != nil {
 			return err
-		}
-		if err = cmd.Wait(); err != nil {
-			return fmt.Errorf("warmup Redis: %w", err)
 		}
 	}
 	if err = phase("Redis 正式采样"); err != nil {
 		return err
 	}
-	output := filepath.Join(raw, "memtier.json")
-	args = append(common, fmt.Sprintf("--test-time=%d", p.Duration/time.Second), "--print-percentiles=99", "--json-out-file="+output)
-	cmd, err = start(loadCtx, "memtier", args)
-	if err != nil {
-		return err
-	}
+	variables["phase_seconds"] = strconv.FormatInt(int64(p.Duration/time.Second), 10)
+
 	sampling, stopSampling := context.WithCancel(loadCtx)
 	done := make(chan captureResult, 1)
 	go func() { done <- s.observe(loadCtx, sampling.Done(), b, sample.Group) }()
-	waitErr := cmd.Wait()
+	measured, waitErr := redis.Run(loadCtx, s.Recorder, nil, client, variables, sample.Round, sample.Group, raw, redis.MeasurementPhase)
 	stopSampling()
 	capture := <-done
 	if err = result.Save(filepath.Join(raw, "observation.json"), capture); err != nil {
@@ -317,10 +364,8 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 	if capture.Failure != "" {
 		return errors.New(capture.Failure)
 	}
-	measured, err := workload.ParseMemtier(output, p.Duration)
-	if err != nil {
-		return err
-	}
+
+	sample.Window = result.Window{Started: measured.Start, Finished: measured.Finish}
 	sample.Metrics = measured.Metrics
 	evidence, err := capture.align(measured, s.ticks, p.ScrapeInterval, sample.Group)
 	if err != nil {
@@ -333,6 +378,31 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 	}
 	if !slices.Equal(before, after) {
 		return errors.New("background containers changed during measurement")
+	}
+	return nil
+}
+
+func Validate(p config.Plan) error {
+	if p.ScrapeInterval <= 0 || p.ScrapeInterval > p.Duration || p.Warmup%time.Second != 0 || p.Duration%time.Second != 0 {
+		return fmt.Errorf("metrics.scrape requires whole seconds and a positive scrape interval within duration")
+	}
+	if p.Legacy {
+		return redis.ValidateLegacy(p)
+	}
+	if _, _, err := net.SplitHostPort(p.Environment.RedisAddress); err != nil {
+		return fmt.Errorf("metrics.scrape requires external environment.redis_address")
+	}
+	for _, combination := range p.Combinations {
+		counts := map[config.LoadKind]int{}
+		for _, program := range combination.Programs {
+			counts[program.Load]++
+			if program.Tool == "docker" {
+				return fmt.Errorf("metrics.scrape uses native bamai, memtier and scrape commands; Docker business load is supported by cpu.profiler")
+			}
+		}
+		if counts[config.LoadGenerator] != 1 || counts[config.LoadFactor] != 1 || counts[config.LoadServer] != 1 {
+			return fmt.Errorf("metrics.scrape requires one memtier loadgen, one bamai server and one periodic factor")
+		}
 	}
 	return nil
 }

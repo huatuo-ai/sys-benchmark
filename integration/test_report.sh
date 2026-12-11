@@ -18,7 +18,7 @@ set -euo pipefail
 
 # Replay an archived result on a machine without the benchmark workload.
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
-benchmark_bin=$(command -v "${BENCHMARK_BIN:-huatuo-benchmark}")
+benchmark_bin=$(command -v "${BENCHMARK_BIN:-sys-benchmark}")
 report_tmp=$(mktemp -d)
 trap 'rm -rf -- "${report_tmp}"' EXIT
 cd "${report_tmp}"

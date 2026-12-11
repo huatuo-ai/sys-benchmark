@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
@@ -39,6 +40,7 @@ func (p *metricPairs) means() (baseline, candidate float64) {
 type caseComparison struct {
 	caseNumber      int
 	io              config.IOCase
+	description     string
 	conditions      map[string]dimensionValue
 	skipReason      string
 	byArchiveMetric map[string]*metricPairs
@@ -61,13 +63,34 @@ func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, 
 
 	data := &runComparison{
 		plannedRounds: m.Plan.Rounds,
-		cases:         make([]caseComparison, max(1, len(cases))),
+		cases:         make([]caseComparison, max(1, len(cases), len(m.Plan.Combinations))),
 	}
 	for i := range data.cases {
 		row := &data.cases[i]
 		row.caseNumber = i + 1
 		row.skipReason = m.Skipped[i+1]
 		row.byArchiveMetric = make(map[string]*metricPairs)
+		if i < len(m.Plan.Combinations) {
+			row.description = m.Plan.Combinations[i].Description()
+			row.conditions = make(map[string]dimensionValue)
+			for _, p := range m.Plan.Combinations[i].Programs {
+				if p.Load == config.LoadFactor {
+					for key, option := range map[string]string{"mode": "--cpu-mode", "language": "--language", "frequency": "--freq"} {
+						if value, ok := config.Option(p.Args, option); ok {
+							d := dimension{key: key, kind: dimensionCategory}
+							if key == "frequency" {
+								d.kind = dimensionCount
+							}
+							parsed, err := d.parse(value)
+							if err != nil {
+								return nil, err
+							}
+							row.conditions[key] = parsed
+						}
+					}
+				}
+			}
+		}
 		if len(cases) > 0 {
 			row.io = cases[i]
 			row.conditions = ioConditions(cases[i])
@@ -77,7 +100,7 @@ func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, 
 	for i := range s.Differences {
 		d := &s.Differences[i]
 		number := d.Case
-		if number == 0 && len(m.Plan.Cases) == 0 {
+		if number == 0 && len(m.Plan.Cases) == 0 && len(m.Plan.Combinations) == 0 {
 			number = 1
 		}
 		if number < 1 || number > len(data.cases) || d.Round < 1 || d.Round > data.plannedRounds {
@@ -168,6 +191,10 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 	test := "对比测试"
 	prefix := ""
 	divider := ""
+	if !storage && len(data.cases) > 1 {
+		prefix = " 组合 |"
+		divider = "---|"
+	}
 	if storage {
 		test = "iotracing测试"
 		prefix = " 测试模式 | 队列深度 | 块大小 | jobs 数 |"
@@ -178,6 +205,9 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		c := row.io
 		writeRow := func(metric string, count int, values string) {
 			fmt.Fprint(b, "|")
+			if !storage && len(data.cases) > 1 {
+				fmt.Fprintf(b, " %s |", cell(strconv.Itoa(row.caseNumber)+" / "+row.description))
+			}
 			if storage {
 				var mode string
 				mode, metric = ioLabels(c.Mode, metric)

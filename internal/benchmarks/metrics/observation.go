@@ -15,13 +15,16 @@
 package metrics
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"net/http"
+	"io"
+	"os/exec"
+	"syscall"
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/huatuo"
-	"github.com/huatuo-ai/sys-benchmark/internal/workload"
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
 type reading struct {
@@ -45,8 +48,7 @@ func (s *Session) observe(ctx context.Context, finished <-chan struct{}, b *huat
 	requests := make(chan []request, 1)
 	if group == "candidate" {
 		go func() {
-			client := &http.Client{Timeout: 30 * time.Second}
-			defer client.CloseIdleConnections()
+
 			var observations []request
 			next := time.Now().Add(interval / 2)
 			timer := time.NewTimer(time.Until(next))
@@ -61,7 +63,22 @@ func (s *Session) observe(ctx context.Context, finished <-chan struct{}, b *huat
 					return
 				case <-timer.C:
 					start := time.Now()
-					err := huatuo.Scrape(ctx, client, s.url)
+					requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					cmd := exec.CommandContext(requestCtx, s.factorArgs[0], s.factorArgs[1:]...)
+					counter := &byteCount{}
+					var stderr bytes.Buffer
+					cmd.Stdout = counter
+					cmd.Stderr = &stderr
+					cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+					cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+					err := cmd.Run()
+					cancel()
+					if err == nil && counter.bytes == 0 {
+						err = fmt.Errorf("empty scrape response")
+					}
+					if err != nil {
+						err = fmt.Errorf("scrape: %w: %s", err, stderr.String())
+					}
 					r := request{
 						At:      start,
 						Elapsed: time.Since(start),
@@ -107,7 +124,7 @@ func (s *Session) observe(ctx context.Context, finished <-chan struct{}, b *huat
 
 // Use memtier's measured interval. Client preparation and final JSON serialization
 // can take measurable time on constrained hosts.
-func (c captureResult) align(m workload.RedisMeasurement, hz float64, interval time.Duration, group string) (string, error) {
+func (c captureResult) align(m result.Measurement, hz float64, interval time.Duration, group string) (string, error) {
 	var first, last reading
 	var rss uint64
 	for _, r := range c.Readings {
@@ -146,4 +163,12 @@ func (c captureResult) align(m workload.RedisMeasurement, hz float64, interval t
 		return "", fmt.Errorf("only %d scrapes in the measured workload (minimum %d)", count, max(1, minimum))
 	}
 	return fmt.Sprintf("实际抓取 %d 次，成功 %d 次，总耗时 %s，进程采样覆盖 %s", count, count, total, elapsed), nil
+}
+
+type byteCount struct{ bytes int64 }
+
+func (c *byteCount) Write(p []byte) (int, error) {
+	n, err := io.Discard.Write(p)
+	c.bytes += int64(n)
+	return n, err
 }

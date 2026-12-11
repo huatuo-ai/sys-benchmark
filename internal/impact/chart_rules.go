@@ -112,6 +112,8 @@ func rulesForScenario(name string) (chartRules, error) {
 	switch name {
 	case "iotracing":
 		return iotracingChartRules(), nil
+	case "cpu.profiler", "cpu.scheduler", "cpu.profiler.elasticsearch", "cpu.profiler.etcd", "cpu.profiler.flink", "cpu.profiler.ray", "cpu.profiler.nats":
+		return cpuRules(name), nil
 	case "metrics.scrape":
 		return scrapeChartRules, nil
 	default:

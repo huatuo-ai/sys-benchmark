@@ -58,7 +58,7 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 			fmt.Fprintf(b, "\n- %s　%s", label, cell(value))
 		}
 	}
-	fmt.Fprintf(b, "\n\n复现命令为 `huatuo-benchmark run %s`。[生效配置](%s) · [各轮完整命令](%s)\n", m.Plan.Name, archiveLink("bench.yaml"), archiveLink("manifest.json"))
+	fmt.Fprintf(b, "\n\n复现命令为 `sys-benchmark run %s`。[生效配置](%s) · [各轮完整命令](%s)\n", m.Plan.Name, archiveLink("bench.yaml"), archiveLink("manifest.json"))
 	if len(m.Plan.Cases) > 0 {
 		matrixMethod(b, m)
 	}
@@ -69,6 +69,7 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 	}
 	b.WriteString(gallery)
 	analysisTables(b, m, s, data)
+	diagnosticTable(b, s)
 	fmt.Fprintf(b, "\n[逐组样本](%s) · [原始输出](%s) · [汇总数据](%s)\n", archiveLink("samples.jsonl"), archiveLink("raw/"), archiveLink("result.json"))
 }
 
@@ -185,4 +186,31 @@ func commandLine(argv []string) string {
 		width += len(word)
 	}
 	return b.String()
+}
+
+func diagnosticTable(b *bytes.Buffer, s *result.Summary) {
+	present := false
+	for _, sample := range s.Samples {
+		if len(sample.Diagnostics) > 0 || len(sample.Profiles) > 0 {
+			present = true
+		}
+	}
+	if !present {
+		return
+	}
+	fmt.Fprint(b, "\n### 影响因素诊断\n\n仅 candidate 存在的观测成本单独展示，不计算基线为零的百分比。\n\n| 组合 | 轮次 | 指标 | 数值 |\n|---:|---:|---|---:|\n")
+	for _, sample := range s.Samples {
+		for _, key := range keys(sample.Diagnostics) {
+			fmt.Fprintf(b, "| %d | %d | %s | %.4f |\n", sample.Case, sample.Round, cell(key), sample.Diagnostics[key])
+		}
+	}
+	for _, sample := range s.Samples {
+		for _, evidence := range sample.Profiles {
+			kind := evidence.Kind
+			if kind == "" {
+				kind = "folded stacks"
+			}
+			fmt.Fprintf(b, "\n- 组合 %d / 第 %d 轮：%s，PID %v，证据类型 %s，数量／权重 %d，产物 %d 个。\n", sample.Case, sample.Round, cell(evidence.Program), evidence.PIDs, cell(kind), evidence.Weight, len(evidence.Files))
+		}
+	}
 }

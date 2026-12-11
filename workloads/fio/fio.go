@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package workload
+package fio
 
 import (
 	"encoding/json"
@@ -26,7 +26,7 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 )
 
-func ValidateFio(plan config.Plan) error {
+func ValidateLegacy(plan config.Plan) error {
 	if plan.Duration%time.Second != 0 || plan.Warmup%time.Second != 0 {
 		return fmt.Errorf("fio measurement windows require whole seconds")
 	}
@@ -74,15 +74,6 @@ func ValidateFio(plan config.Plan) error {
 	return nil
 }
 
-func FioArgs(plan config.Plan, dir, output, cpu string, round int) []string {
-	args := []string{"--name=huatuo-benchmark"}
-	args = append(args, plan.Args...)
-	return append(args, "--directory="+dir, "--filename_format=job.$jobnum", "--cpus_allowed_policy=split", "--allow_file_create=0", "--cpus_allowed="+cpu, "--group_reporting",
-		"--randrepeat=1", "--randseed="+strconv.Itoa(round), "--time_based",
-		fmt.Sprintf("--ramp_time=%ds", int64(plan.Warmup/time.Second)), fmt.Sprintf("--runtime=%ds", int64(plan.Duration/time.Second)),
-		"--output-format=json", "--output="+output)
-}
-
 type direction struct {
 	Bytes          uint64   `json:"io_bytes"`
 	BytesPerSecond *float64 `json:"bw_bytes"`
@@ -93,7 +84,7 @@ type direction struct {
 	} `json:"clat_ns"`
 }
 
-func ParseFio(path string, expected time.Duration) (map[string]float64, error) {
+func Parse(path string, expected time.Duration) (map[string]float64, error) {
 	var output struct {
 		Jobs []struct {
 			Error *int      `json:"error"`

@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-benchmark_bin=$(command -v "${BENCHMARK_BIN:-huatuo-benchmark}")
+benchmark_bin=$(command -v "${BENCHMARK_BIN:-sys-benchmark}")
 : "${HUATUO_DIR:?Set HUATUO_DIR to the test build}"
 : "${BENCHMARK_WORK_DIR:?Set BENCHMARK_WORK_DIR to the work disk}"
 fault_tmp=$(mktemp -d)

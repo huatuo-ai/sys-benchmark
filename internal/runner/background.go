@@ -106,6 +106,7 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	m := result.Manifest{
 		Schema:    result.SchemaVersion,
 		ID:        id,
+		Directory: dir,
 		Plan:      plan,
 		Started:   time.Now(),
 		Baseline:  scenarios[plan.Name].Baseline,
@@ -122,6 +123,15 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 		return "", err
 	}
 
+	if len(plan.Images) > 0 {
+		images, err := yaml.Marshal(plan.Images)
+		if err != nil {
+			return "", err
+		}
+		if err = os.WriteFile(filepath.Join(dir, "images.lock.yaml"), images, 0600); err != nil {
+			return "", err
+		}
+	}
 	chartConfig, err := yaml.Marshal(snapshot)
 	if err != nil {
 		return "", err
@@ -203,7 +213,7 @@ func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) erro
 		State:      "running",
 		Phase:      "启动",
 		Rounds:     m.Plan.Rounds,
-		Cases:      len(m.Plan.Cases),
+		Cases:      len(m.Plan.Combinations),
 		Started:    m.Started,
 		Updated:    time.Now(),
 		PID:        os.Getpid(),

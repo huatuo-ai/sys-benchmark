@@ -21,17 +21,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/command"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
 	"github.com/huatuo-ai/sys-benchmark/internal/huatuo"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
-	"github.com/huatuo-ai/sys-benchmark/internal/workload"
+	"github.com/huatuo-ai/sys-benchmark/workloads/fio"
 )
 
 func Defaults() config.Plan {
@@ -85,268 +85,118 @@ func Defaults() config.Plan {
 
 type Session struct {
 	*result.Recorder
-	fileDir    string
-	fileInodes []uint64
-	fio        string
-	tracer     string
-	object     string
-	device     string
-	cpus       []string
+	workspace *fio.Workspace
 }
 
-func (s *Session) Prepare(ctx context.Context) error {
-	m := s.Manifest
-	env := m.Plan.Environment
-	tools := []string{"fio", "findmnt"}
-	switch m.Plan.StorageMode {
-	case config.StorageHostFile:
-	case config.StorageLoop:
-		if _, err := os.Stat("/dev/loop-control"); err != nil {
-			return fmt.Errorf("loop preflight: %w", err)
-		}
-		tools = append(tools, "mount", "umount", "losetup", "mkfs.ext4")
-	default:
-		return fmt.Errorf("unknown iotracing storage_mode %q", m.Plan.StorageMode)
+func Validate(p config.Plan) error {
+	if p.StorageMode == config.StorageLoop {
+		return fmt.Errorf("loop mode is retired; use host files")
 	}
-
-	for _, tool := range tools {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			return err
-		}
-		if tool == "fio" {
-			s.fio = path
-		}
+	if p.Legacy {
+		return fio.ValidateLegacy(p)
 	}
-	s.tracer = filepath.Join(env.HuatuoDir, "bin", "iotracing")
-	s.object = filepath.Join(env.HuatuoDir, "bpf", "iotracing.o")
-	for _, p := range []string{s.tracer, s.object, s.fio} {
-		sum, err := host.Fingerprint(p)
-		if err != nil {
-			return err
-		}
-		m.Software[filepath.Base(p)+" SHA-256"] = sum
-	}
-	m.Software["fio"] = host.CommandOutput(ctx, s.fio, "--version")
-	if !strings.HasPrefix(m.Software["fio"], "fio-") {
-		return fmt.Errorf("expected Flexible I/O Tester, found %s", m.Software["fio"])
-	}
-	m.Software["iotracing"] = host.CommandOutput(ctx, s.tracer, "--version")
-	if err := huatuo.CheckConflict(); err != nil {
-		return err
-	}
-	var err error
-	s.cpus, err = allowedCPUs()
-	if err != nil {
-		return err
-	}
-	maxJobs := 0
-	m.Skipped = make(map[int]string)
-	for i, c := range m.Plan.Cases {
-		if c.Jobs > len(s.cpus) {
-			m.Skipped[i+1] = fmt.Sprintf("CPU 数不足（需要 %d，可用 %d）", c.Jobs, len(s.cpus))
-			continue
-		}
-		maxJobs = max(maxJobs, c.Jobs)
-	}
-	if maxJobs == 0 {
-		return nil
-	}
-
-	if err = os.MkdirAll(env.WorkDir, 0700); err != nil {
-		return err
-	}
-	var fs syscall.Statfs_t
-	if err = syscall.Statfs(env.WorkDir, &fs); err != nil {
-		return err
-	}
-	requiredBytes := uint64(maxJobs) * jobFileSize
-	if m.Plan.StorageMode == config.StorageLoop {
-		requiredBytes += 96 << 20
-	}
-	if fs.Bavail*uint64(fs.Bsize) < requiredBytes {
-		return fmt.Errorf("insufficient space in %s for %s workload (%d bytes required)", env.WorkDir, m.Plan.StorageMode, requiredBytes)
-	}
-
-	root := filepath.Join(env.WorkDir, ".huatuo-benchmark-"+m.ID)
-	if err = os.Mkdir(root, 0700); err != nil {
-		return err
-	}
-	s.fileDir = root
-	m.Resources["private_root"] = root
-	m.Resources["CPU 分配顺序"] = strings.Join(s.cpus[:maxJobs], ",")
-	if err = result.Save(filepath.Join(s.Dir, "manifest.json"), m); err != nil {
-		return err
-	}
-
-	pathOption := "--target"
-	location := "宿主机工作盘"
-	if m.Plan.StorageMode == config.StorageLoop {
-		s.fileDir = filepath.Join(root, "mnt")
-		if err := s.mountLoop(ctx, filepath.Join(root, "ext4.img")); err != nil {
-			return err
-		}
-
-		pathOption = "--mountpoint"
-		location = "4 GiB 私有 ext4 镜像"
-	}
-	m.Resources["测试文件"] = fmt.Sprintf("%s，每个 job 独立预写 64 MiB，共 %d 个文件。写负载两侧均在启动采集前重置文件。", location, maxJobs)
-
-	resolve := func(column string) (string, error) {
-		argv := []string{"findmnt", "-n", "-o", column, pathOption, s.fileDir}
-		if err := s.Record(0, "", argv); err != nil {
-			return "", err
-		}
-		out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
-		return strings.TrimSpace(string(out)), err
-	}
-	s.device, err = resolve("MAJ:MIN")
-	if err != nil {
-		return fmt.Errorf("resolve workload filesystem device: %w", err)
-	}
-	if m.Plan.StorageMode == config.StorageLoop {
-		loop, err := resolve("SOURCE")
-		if err != nil {
-			return fmt.Errorf("resolve loop backing device: %w", err)
-		}
-		args := []string{"losetup", "--direct-io=on", loop}
-		if err = s.Record(0, "", args); err != nil {
-			return err
-		}
-		if output, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("enable loop direct IO: %w: %s", err, output)
-		}
-		dio, err := os.ReadFile(filepath.Join("/sys/dev/block", s.device, "loop/dio"))
-		if err != nil || strings.TrimSpace(string(dio)) != "1" {
-			return fmt.Errorf("cannot confirm direct IO on %s (%s, %v)", loop, dio, err)
-		}
-		m.Resources["loop direct IO"] = "enabled"
-	}
-
-	m.Resources["device"] = s.device
-	m.Software["测试文件系统"], err = resolve("SOURCE,FSTYPE,OPTIONS")
-	if err != nil {
-		return fmt.Errorf("inspect workload filesystem: %w", err)
-	}
-	if err = result.Save(filepath.Join(s.Dir, "manifest.json"), m); err != nil {
-		return err
-	}
-
-	s.fileInodes = make([]uint64, maxJobs)
-	return prepareFiles(ctx, s.fileDir, s.fileInodes)
-}
-
-func (s *Session) mountLoop(ctx context.Context, image string) error {
-	f, err := os.OpenFile(image, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	err = f.Truncate(4 << 30)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err = os.Mkdir(s.fileDir, 0700); err != nil {
-		return err
-	}
-	for _, args := range [][]string{{"mkfs.ext4", "-q", "-F", image}, {"mount", "-t", "ext4", "-o", "loop", image, s.fileDir}} {
-		if err = s.Record(0, "", args); err != nil {
-			return err
-		}
-		if out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %w: %s", args[0], err, out)
-		}
+	if p.Duration%time.Second != 0 || p.Warmup%time.Second != 0 {
+		return fmt.Errorf("fio measurement windows require whole seconds")
 	}
 	return nil
 }
 
+func (s *Session) Prepare(ctx context.Context) error {
+	if err := huatuo.CheckConflict(); err != nil {
+		return err
+	}
+	for _, p := range s.Manifest.Plan.Programs {
+		tool, err := config.Render(p.Tool, map[string]string{"huatuo_dir": s.Manifest.Plan.Environment.HuatuoDir})
+		if err != nil {
+			return err
+		}
+		binary, err := exec.LookPath(tool)
+		if err != nil {
+			return err
+		}
+		fingerprint, err := host.Fingerprint(binary)
+		if err != nil {
+			return err
+		}
+		s.Manifest.Software[p.Name+" SHA-256"] = fingerprint
+	}
+	s.workspace = &fio.Workspace{Archive: s.Recorder}
+	return s.workspace.Prepare(ctx)
+}
+
 func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func(string) error) (err error) {
-	plan := s.Manifest.Plan
+	if err = huatuo.CheckConflict(); err != nil {
+		return err
+	}
+	p := s.Manifest.Plan
 	raw := filepath.Join(s.Dir, sample.Raw)
 	if err = os.MkdirAll(raw, 0700); err != nil {
 		return err
 	}
-	if err = huatuo.CheckConflict(); err != nil {
+	if err = s.workspace.Reset(ctx, sample); err != nil {
 		return err
 	}
-	c := plan.Cases[sample.Case-1]
-	plan.Args = append(slices.Clone(plan.Args), c.Options...)
-	fileInodes := s.fileInodes[:c.Jobs]
-	if strings.Contains(c.Mode, "write") || strings.Contains(c.Mode, "rw") || strings.Contains(c.Mode, "trim") {
-		if err = phase("准备测试文件"); err != nil {
-			return err
+	variables := map[string]string{"run_id": s.Manifest.ID, "round": strconv.Itoa(sample.Round), "huatuo_dir": p.Environment.HuatuoDir, "runtime_dir": filepath.Join(s.Dir, "runtime"), "raw_dir": raw, "warmup_seconds": strconv.FormatInt(int64(p.Warmup/time.Second), 10), "duration_seconds": strconv.FormatInt(int64(p.Duration/time.Second), 10), "phase_seconds": strconv.FormatInt(int64(p.Duration/time.Second), 10), "capture_seconds": strconv.FormatInt(int64((p.Warmup+p.Duration)/time.Second)+120, 10), "device": s.workspace.Device, "run_dir": s.Dir}
+	var loadgen, factor config.Program
+	for _, program := range p.Combinations[sample.Case-1].Programs {
+		if program.Load == config.LoadGenerator {
+			loadgen = program
 		}
-		if err = prepareFiles(ctx, s.fileDir, fileInodes); err != nil {
-			return err
+		if program.Load == config.LoadFactor {
+			factor = program
 		}
 	}
 	if sample.Group == "candidate" {
-		seconds := int64((plan.Warmup+plan.Duration)/time.Second) + 120
-		args := []string{s.tracer, "--bpf-path", s.object, "--device", s.device, "--duration", strconv.FormatInt(seconds, 10), "--output", "json", "--max-process", "4096", "--max-files-per-process", "4096"}
-		if err = s.Record(sample.Round, sample.Group, args); err != nil {
-			return err
-		}
 		if err = phase("等待 iotracing 就绪"); err != nil {
 			return err
 		}
-		capture, startErr := huatuo.Start(ctx, args, raw)
+		factorRaw := filepath.Join(raw, "factor")
+		capture, startErr := command.Start(ctx, s.Recorder, factor, variables, sample.Round, sample.Group, factorRaw)
 		if startErr != nil {
 			return startErr
 		}
 		defer func() {
-			stopErr := capture.Stop()
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			stopErr := capture.Stop(cleanup, syscall.SIGTERM)
 			err = errors.Join(err, stopErr)
 			if err == nil {
-				var inode uint64
-				inode, err = huatuo.Verify(raw, s.device, fileInodes)
+				path := filepath.Join(raw, "iotracing.json")
+				if linkErr := os.Link(capture.Stdout, path); linkErr != nil {
+					err = linkErr
+					return
+				}
+				c := p.Cases[sample.Case-1]
+				inode, verifyErr := huatuo.Verify(raw, s.workspace.Device, s.workspace.Inodes[:c.Jobs])
+				err = verifyErr
 				if err == nil {
-					sample.Evidence = fmt.Sprintf("采集覆盖 fio 窗口，命中设备 %s 的测试文件 inode %d", s.device, inode)
+					sample.Evidence = fmt.Sprintf("采集覆盖 fio 窗口，命中设备 %s 的测试文件 inode %d", s.workspace.Device, inode)
 				}
 			}
 		}()
+		ready, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if err = capture.Alive(); err != nil {
+				return err
+			}
+			data, readErr := os.ReadFile(capture.Stderr)
+			if readErr != nil {
+				return readErr
+			}
+			if strings.Contains("\n"+string(data), "\niotracing: capture ready\n") {
+				break
+			}
+			select {
+			case <-ready.Done():
+				return fmt.Errorf("waiting for iotracing readiness: %w", ready.Err())
+			case <-tick.C:
+			}
+		}
 	} else {
 		sample.Evidence = "已核对无 Huatuo 测试进程"
 	}
-	output := filepath.Join(raw, "fio.json")
-	args := workload.FioArgs(plan, s.fileDir, output, strings.Join(s.cpus[:c.Jobs], ","), sample.Round)
-	if err = s.Record(sample.Round, sample.Group, append([]string{s.fio}, args...)); err != nil {
-		return err
-	}
-	if err = phase("fio 预热"); err != nil {
-		return err
-	}
-	log, err := os.Create(filepath.Join(raw, "fio.log"))
-	if err != nil {
-		return err
-	}
-	defer log.Close()
-	timeout, cancel := context.WithTimeout(ctx, plan.Warmup+plan.Duration+90*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(timeout, s.fio, args...)
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGKILL,
-	}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	t := time.NewTimer(plan.Warmup)
-	defer t.Stop()
-	select {
-	case err = <-done:
-	case <-t.C:
-		if stageErr := phase("fio 正式采样"); stageErr != nil {
-			cancel()
-			return errors.Join(stageErr, <-done)
-		}
-		err = <-done
-	}
-	if err != nil {
-		return fmt.Errorf("fio: %w (see %s/fio.log)", err, sample.Raw)
-	}
-	sample.Metrics, err = workload.ParseFio(output, plan.Duration)
-	return err
+	return s.workspace.Measure(ctx, sample, loadgen, variables, phase)
 }

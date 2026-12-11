@@ -1,0 +1,8 @@
+# Fixed image references; Ray CPU image is amd64 (replace it for arm64).
+- docker.io/library/redis:7.2.5@sha256:3aaec283e6e593bde528077d60280ac1589887067a39273348860837c9346d7e
+- docker.io/redislabs/memtier_benchmark@sha256:f7bf8bb665100443e5737a02cf0ce0566d731084aafd2fe76d5e3a38f3a95d7b
+- docker.elastic.co/elasticsearch/elasticsearch:8.15.5@sha256:8870d5b7b86235fa790c9112464f5fd3b693f89d73e757a630f8b5cda350f95b
+- registry.k8s.io/etcd:3.5.24-0@sha256:251e7e490f64859d329cd963bc879dc04acf3d7195bb52c4c50b4a07bedf37d6
+- docker.io/library/flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e
+- docker.io/rayproject/ray:2.40.0-py311-cpu@sha256:da2ab547a46505118fffd27690638b90e85297dc40dffbd0aaf6b3e868bc11e1
+- docker.io/library/nats:2.10.24-alpine@sha256:fd981e2ab99000964bd15286054e61fcc445732fd907db039f260fc0b824b314

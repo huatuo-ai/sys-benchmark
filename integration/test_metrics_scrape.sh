@@ -17,7 +17,7 @@
 set -euo pipefail
 
 source "$(dirname "$0")/lib.sh"
-benchmark_bin=$(command -v "${BENCHMARK_BIN:-huatuo-benchmark}")
+benchmark_bin=$(command -v "${BENCHMARK_BIN:-sys-benchmark}")
 : "${HUATUO_DIR:?Set HUATUO_DIR to the Huatuo build directory}"
 : "${BENCHMARK_REDIS_ADDRESS:?Set BENCHMARK_REDIS_ADDRESS to a dedicated test Redis host:port}"
 metrics_tmp=$(mktemp -d)

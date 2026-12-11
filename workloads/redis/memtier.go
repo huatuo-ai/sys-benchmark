@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package workload
+package redis
 
 import (
 	"encoding/json"
@@ -24,9 +24,10 @@ import (
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
-func ValidateMemtier(p config.Plan) error {
+func ValidateLegacy(p config.Plan) error {
 	host, port, err := net.SplitHostPort(p.Environment.RedisAddress)
 	n, portErr := strconv.Atoi(port)
 	if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
@@ -48,13 +49,7 @@ func ValidateMemtier(p config.Plan) error {
 	return nil
 }
 
-type RedisMeasurement struct {
-	Start   time.Time
-	Finish  time.Time
-	Metrics map[string]float64
-}
-
-func ParseMemtier(path string, duration time.Duration) (measured RedisMeasurement, err error) {
+func ParseMemtier(path string, duration time.Duration) (measured result.Measurement, err error) {
 	var doc struct {
 		All struct {
 			Runtime struct {

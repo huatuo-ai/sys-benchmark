@@ -18,13 +18,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/workload"
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
 func TestAlign(t *testing.T) {
 	start := time.Unix(100, 0)
 	finish := start.Add(4 * time.Second)
-	m := workload.RedisMeasurement{
+	m := result.Measurement{
 		Start:   start,
 		Finish:  finish,
 		Metrics: map[string]float64{},

@@ -1,0 +1,266 @@
+// Copyright 2026 The HuaTuo Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package huatuo
+
+import (
+	"context"
+	"debug/elf"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/huatuo-ai/sys-benchmark/internal/command"
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/host"
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+//go:embed scheduler/*.conf
+var schedulerConfigs embed.FS
+
+func PrepareScheduler(dir string) error {
+	files, err := schedulerConfigs.ReadDir("scheduler")
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	for _, file := range files {
+		data, err := schedulerConfigs.ReadFile("scheduler/" + file.Name())
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(filepath.Join(dir, file.Name()), data, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type schedulerSnapshot struct {
+	At         time.Time         `json:"at"`
+	Collectors []string          `json:"collectors"`
+	Attached   map[int]string    `json:"attached_programs"`
+	Objects    map[string]string `json:"object_sha256"`
+}
+
+func schedulerProof(ctx context.Context, rec *result.Recorder, process *command.Process, program config.Program, variables map[string]string, raw, phase string, round int, group string) (schedulerSnapshot, error) {
+	var snapshot schedulerSnapshot
+	if err := process.Alive(); err != nil {
+		return snapshot, err
+	}
+	current, err := host.ReadProcess(process.Identity.PID)
+	if err != nil || current.StartTicks != process.Identity.StartTicks || current.BootID != process.Identity.BootID {
+		return snapshot, fmt.Errorf("scheduler process identity changed")
+	}
+	args := process.Argv
+	file, ok := config.Option(args, "--config")
+	if !ok {
+		return snapshot, fmt.Errorf("scheduler requires explicit --config")
+	}
+	if !filepath.IsAbs(file) {
+		dir, ok := config.Option(args, "--config-dir")
+		if !ok || !filepath.IsAbs(dir) {
+			return snapshot, fmt.Errorf("relative bamai --config requires absolute --config-dir")
+		}
+		file = filepath.Join(dir, file)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return snapshot, err
+	}
+	configuration := data
+	var conf struct{ BlackList []string }
+	if err = toml.Unmarshal(data, &conf); err != nil {
+		return snapshot, err
+	}
+	bpf, ok := config.Option(args, "--bpf-dir")
+	if !ok || !filepath.IsAbs(bpf) {
+		return snapshot, fmt.Errorf("scheduler requires explicit absolute --bpf-dir")
+	}
+	expected := map[string]int{}
+	snapshot.Objects = map[string]string{}
+	for name, object := range map[string]string{"sched_tick": "sched_tick.o", "runqlat": "cpu_runqlat_tracing.o", "sched-blame": "sched_blame.o"} {
+		if slices.Contains(conf.BlackList, name) {
+			continue
+		}
+		snapshot.Collectors = append(snapshot.Collectors, name)
+		path := filepath.Join(bpf, object)
+		fingerprint, err := host.Fingerprint(path)
+		if err != nil {
+			return snapshot, fmt.Errorf("scheduler collector %s requires %s: %w", name, path, err)
+		}
+		snapshot.Objects[object] = fingerprint
+		f, err := elf.Open(path)
+		if err != nil {
+			return snapshot, err
+		}
+		symbols, symbolErr := f.Symbols()
+		for _, symbol := range symbols {
+			if elf.ST_TYPE(symbol.Info) != elf.STT_FUNC || int(symbol.Section) >= len(f.Sections) {
+				continue
+			}
+			section := f.Sections[symbol.Section].Name
+			if section == ".text" || !strings.Contains(section, "/") {
+				continue
+			}
+			name := symbol.Name
+			if len(name) > 15 {
+				name = name[:15]
+			}
+			expected[name]++
+		}
+		f.Close()
+		if symbolErr != nil {
+			return snapshot, symbolErr
+		}
+	}
+	if len(expected) == 0 {
+		return snapshot, fmt.Errorf("scheduler config enables no supported BPF collector")
+	}
+	slices.Sort(snapshot.Collectors)
+	// A loaded BPF program alone is insufficient: its attachment must be owned by
+	// this exact bamai PID through a bpf-link or perf-event descriptor.
+	attached := map[int]bool{}
+	files, err := filepath.Glob(fmt.Sprintf("/proc/%d/fdinfo/*", process.Identity.PID))
+	if err != nil {
+		return snapshot, err
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return snapshot, err
+		}
+		text := string(data)
+		isLink := strings.Contains(text, "link_type:") || strings.Contains(text, "link_id:")
+		for _, line := range strings.Split(text, "\n") {
+			key, value, _ := strings.Cut(line, ":")
+			if key != "bpf_prog_id" && !(key == "prog_id" && isLink) {
+				continue
+			}
+			id, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || id <= 0 {
+				return snapshot, fmt.Errorf("invalid attached BPF program ID in %s", file)
+			}
+			attached[id] = true
+		}
+	}
+	if len(attached) == 0 {
+		return snapshot, fmt.Errorf("scheduler has no owned BPF attachment descriptors")
+	}
+	probe, err := command.Start(ctx, rec, config.Program{
+		Name: program.Name + ".attachments",
+		Load: config.LoadFactor,
+		Tool: "bpftool",
+		Args: []string{"--json", "prog", "show"},
+	}, variables, round, group, filepath.Join(raw, phase))
+	if err != nil {
+		return snapshot, err
+	}
+	if err = probe.Wait(ctx); err != nil {
+		return snapshot, err
+	}
+	data, err = os.ReadFile(probe.Stdout)
+	if err != nil {
+		return snapshot, err
+	}
+	var programs []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	if err = json.Unmarshal(data, &programs); err != nil {
+		return snapshot, err
+	}
+	snapshot.Attached = map[int]string{}
+	counts := map[string]int{}
+	for _, program := range programs {
+		if attached[program.ID] {
+			snapshot.Attached[program.ID] = program.Name
+			counts[program.Name]++
+		}
+	}
+	for name, count := range expected {
+		if counts[name] < count {
+			return snapshot, fmt.Errorf("scheduler BPF program %s: attached %d, require %d", name, counts[name], count)
+		}
+	}
+	snapshot.At = time.Now()
+	if err = os.WriteFile(filepath.Join(raw, "scheduler.conf"), configuration, 0600); err != nil {
+		return snapshot, err
+	}
+	return snapshot, nil
+}
+
+func WaitScheduler(ctx context.Context, rec *result.Recorder, process *command.Process, program config.Program, variables map[string]string, raw string, round int, group string) error {
+	ready, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		snapshot, err := schedulerProof(ready, rec, process, program, variables, raw, fmt.Sprintf("ready-%d", attempt), round, group)
+		if err == nil {
+			return result.Save(filepath.Join(raw, "attachments-start.json"), snapshot)
+		}
+		if live := process.Alive(); live != nil {
+			return live
+		}
+		select {
+		case <-ready.Done():
+			return fmt.Errorf("scheduler readiness: %w: %v", ready.Err(), err)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func VerifyScheduler(ctx context.Context, rec *result.Recorder, process *command.Process, program config.Program, variables map[string]string, raw string, round int, group string) (result.ProfileEvidence, error) {
+	evidence := result.ProfileEvidence{
+		Program: program.Name,
+		Kind:    "BPF attachments",
+		PIDs:    []int{process.Identity.PID},
+	}
+	var first schedulerSnapshot
+	if err := result.Load(filepath.Join(raw, "attachments-start.json"), &first); err != nil {
+		return evidence, err
+	}
+	last, err := schedulerProof(ctx, rec, process, program, variables, raw, "end", round, group)
+	if err != nil {
+		return evidence, err
+	}
+	if len(first.Attached) != len(last.Attached) {
+		return evidence, fmt.Errorf("scheduler BPF attachment set changed during measurement")
+	}
+	for id, name := range first.Attached {
+		if last.Attached[id] != name {
+			return evidence, fmt.Errorf("scheduler BPF program %d restarted or detached during measurement", id)
+		}
+	}
+	path := filepath.Join(raw, "attachments-end.json")
+	if err = result.Save(path, last); err != nil {
+		return evidence, err
+	}
+	evidence.Files = []string{filepath.Join(raw, "attachments-start.json"), path}
+	evidence.Weight = uint64(len(last.Attached))
+	return evidence, nil
+}

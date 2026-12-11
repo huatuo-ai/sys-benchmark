@@ -1,0 +1,309 @@
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+images_file: images.lock.yaml
+defaults:
+  rounds: 10
+  order: swap_each_round
+  warmup: 10s
+  duration: 60s
+benchmarks:
+- name: cpu.scheduler
+  programs:
+  - name: redis
+    load: server
+    tool: docker
+    image: docker.io/library/redis:7.2.5@sha256:3aaec283e6e593bde528077d60280ac1589887067a39273348860837c9346d7e
+    command: redis-server
+    cpus: 0-3
+    args:
+    - --save
+    - ''
+    - --appendonly
+    - 'no'
+  - name: memtier
+    load: loadgen
+    tool: docker
+    image: docker.io/redislabs/memtier_benchmark@sha256:f7bf8bb665100443e5737a02cf0ce0566d731084aafd2fe76d5e3a38f3a95d7b
+    cpus: 4-7
+    args:
+    - --server={redis_host}
+    - --port=6379
+    - --key-prefix={redis_prefix}
+    - --key-minimum=1
+    - --key-maximum=10000
+    - --threads=1
+    - --clients=100
+    - --ratio=0:1
+    - --key-pattern=R:R
+    - --data-size=64
+    - --pipeline=1
+    - --test-time={phase_seconds}
+    - --print-percentiles=99
+    - --json-out-file=/results/memtier.json
+  - name: scheduler-observer
+    load: factor
+    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    cpus: 8-9
+    args:
+    - --config-dir={runtime_dir}
+    - --bpf-dir={huatuo_dir}/bpf
+    - --tools-bin-dir={huatuo_dir}/bin
+    - --region=benchmark
+    - --disable-storage
+    - --disable-kubelet
+    matrix:
+      --config:
+      - '{runtime_dir}/scheduler-sched-tick.conf'
+      - '{runtime_dir}/scheduler-runqlat.conf'
+      - '{runtime_dir}/scheduler-sched-blame.conf'
+      - '{runtime_dir}/scheduler-combined.conf'
+- name: cpu.profiler.elasticsearch
+  programs:
+  - name: elasticsearch
+    load: server
+    tool: docker
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.5@sha256:8870d5b7b86235fa790c9112464f5fd3b693f89d73e757a630f8b5cda350f95b
+    cpus: 0-3
+    command: bash
+    args:
+    - -ec
+    - export ES_JAVA_OPTS='-Xms512m -Xmx512m'; exec /usr/local/bin/docker-entrypoint.sh
+      elasticsearch -Ediscovery.type=single-node -Expack.security.enabled=false -Enode.store.allow_mmap=false
+  - name: elasticsearch-load
+    load: loadgen
+    tool: '{benchmark_bin}'
+    cpus: 4-7
+    args:
+    - load
+    - elasticsearch
+    - --url=http://{server_host}:9200
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+    - --keys=10000
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=java
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/async-profiler
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.etcd
+  programs:
+  - name: etcd
+    load: server
+    tool: docker
+    image: registry.k8s.io/etcd:3.5.24-0@sha256:251e7e490f64859d329cd963bc879dc04acf3d7195bb52c4c50b4a07bedf37d6
+    cpus: 0-3
+    command: /usr/local/bin/etcd
+    args:
+    - --name=benchmark
+    - --data-dir=/tmp/benchmark-etcd
+    - --listen-client-urls=http://0.0.0.0:2379
+    - --advertise-client-urls=http://127.0.0.1:2379
+    - --listen-peer-urls=http://0.0.0.0:2380
+    - --initial-advertise-peer-urls=http://127.0.0.1:2380
+    - --initial-cluster=benchmark=http://127.0.0.1:2380
+  - name: etcd-load
+    load: loadgen
+    tool: '{benchmark_bin}'
+    cpus: 4-7
+    args:
+    - load
+    - etcd
+    - --url=http://{server_host}:2379
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+    - --keys=10000
+    matrix:
+      --operation:
+      - get
+      - put
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=go
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --thread-group
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'
+- name: cpu.profiler.flink
+  programs:
+  - name: jobmanager
+    load: server
+    tool: docker
+    image: docker.io/library/flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e
+    command: jobmanager
+    cpus: 6-7
+    args:
+    - jobmanager
+    - '8081'
+    - -Djobmanager.rpc.address=jobmanager
+    - -Drest.address=jobmanager
+    - -Drest.bind-address=0.0.0.0
+    - -Djobmanager.memory.process.size=1024m
+    - -Dmetrics.fetcher.update-interval=1000
+  - name: taskmanager
+    load: server
+    tool: docker
+    image: docker.io/library/flink:1.20.1-scala_2.12-java17@sha256:d51a693da76581f2483d3f83d5997d3226b076a9f990a7f7d1eed144434b8e1e
+    command: taskmanager
+    cpus: 0-3
+    args:
+    - -Djobmanager.rpc.address=jobmanager
+    - -Drest.address=jobmanager
+    - -Drest.bind-address=0.0.0.0
+    - -Dtaskmanager.memory.process.size=1536m
+    - -Dtaskmanager.numberOfTaskSlots=8
+  - name: flink-load
+    load: loadgen
+    tool: '{benchmark_bin}'
+    cpus: 4-5
+    args:
+    - load
+    - flink
+    - --url=http://{server_host}:8081
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --job-id={job_id}
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=java
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/async-profiler
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.ray
+  programs:
+  - name: ray
+    load: server
+    tool: docker
+    image: docker.io/rayproject/ray:2.40.0-py311-cpu@sha256:da2ab547a46505118fffd27690638b90e85297dc40dffbd0aaf6b3e868bc11e1
+    cpus: 0-3
+    command: python
+    args:
+    - /work/arithmetic.py
+    - --actors=2
+    - --iterations=200000
+    - --port=7070
+  - name: ray-load
+    load: loadgen
+    tool: '{benchmark_bin}'
+    cpus: 4-7
+    args:
+    - load
+    - ray
+    - --url=http://{server_host}:7070
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=python
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval={capture_seconds}
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/py-spy
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.nats
+  programs:
+  - name: nats
+    load: server
+    tool: docker
+    image: docker.io/library/nats:2.10.24-alpine@sha256:fd981e2ab99000964bd15286054e61fcc445732fd907db039f260fc0b824b314
+    cpus: 0-3
+    command: nats-server
+    args:
+    - --addr=0.0.0.0
+    - --port=4222
+  - name: nats-load
+    load: loadgen
+    tool: '{benchmark_bin}'
+    cpus: 4-7
+    args:
+    - load
+    - nats
+    - --url=nats://{server_host}:4222
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=go
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --thread-group
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'

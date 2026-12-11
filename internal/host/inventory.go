@@ -107,7 +107,7 @@ func Inventory(ctx context.Context, work string) (map[string]string, map[string]
 		"Linux":            string(osRelease),
 		"内核与架构":            CommandOutput(ctx, "uname", "-srmo"),
 		"工作盘挂载":            CommandOutput(ctx, "findmnt", "-T", work, "-o", "TARGET,SOURCE,FSTYPE,OPTIONS"),
-		"huatuo-benchmark": version,
+		"sys-benchmark": version,
 	}
 	return hardware, software
 }

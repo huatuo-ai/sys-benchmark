@@ -17,6 +17,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -32,6 +33,11 @@ const (
 
 // Plan is the resolved configuration archived before the worker starts measurement.
 type Plan struct {
+	Programs       []Program     `json:"programs,omitempty"`
+	Combinations   []Combination `json:"combinations,omitempty"`
+	ImagesFile     string        `json:"images_file,omitempty"`
+	Images         []string      `json:"images,omitempty"`
+	Legacy         bool          `json:"legacy_config,omitempty"`
 	StorageMode    StorageMode   `json:"storage_mode,omitempty"`
 	Matrix         Matrix        `json:"matrix,omitempty"`
 	Cases          []IOCase      `json:"cases,omitempty"`
@@ -50,7 +56,10 @@ type Plan struct {
 // MarshalConfig encodes the resolved settings for the run's bench.yaml.
 // The manifest records the individual cases of a built-in fio sweep.
 func (p *Plan) MarshalConfig() ([]byte, error) {
-	scenario := entry{
+	if !p.Legacy && len(p.Programs) > 0 {
+		return yaml.Marshal(Config{Environment: p.Environment, ImagesFile: p.ImagesFile, Benchmarks: []Benchmark{{Name: p.Name, Programs: p.Programs, Settings: Settings{Rounds: &p.Rounds, Order: &p.Order, Warmup: &p.Warmup, Duration: &p.Duration}}}})
+	}
+	scenario := Benchmark{
 		Name:   p.Name,
 		Tool:   &p.Tool,
 		Matrix: p.Matrix,
@@ -73,7 +82,7 @@ func (p *Plan) MarshalConfig() ([]byte, error) {
 
 	return yaml.Marshal(Config{
 		Environment: p.Environment,
-		Scenarios:   []entry{scenario},
+		Scenarios:   []Benchmark{scenario},
 	})
 }
 
@@ -82,9 +91,15 @@ func (c Config) Resolve(plan Plan) (Plan, error) {
 		return plan, fmt.Errorf("environment.work_dir and huatuo_dir are required for run")
 	}
 	plan.Environment = c.Environment
+	plan.ImagesFile = c.ImagesFile
+	plan.Legacy = c.Benchmarks == nil
+	entries := c.Scenarios
+	if !plan.Legacy {
+		entries = c.Benchmarks
+	}
 	settings := []Settings{c.Defaults}
 	seen := map[string]bool{}
-	for _, s := range c.Scenarios {
+	for _, s := range entries {
 		if s.Name == "" || seen[s.Name] {
 			return plan, fmt.Errorf("empty or duplicate scenario name %q", s.Name)
 		}
@@ -126,6 +141,9 @@ func (c Config) Resolve(plan Plan) (Plan, error) {
 				return plan, err
 			}
 		}
+		if s.Programs != nil {
+			plan.Programs = s.Programs
+		}
 		settings = append(settings, s.Settings)
 	}
 	for _, s := range settings {
@@ -147,6 +165,21 @@ func (c Config) Resolve(plan Plan) (Plan, error) {
 	}
 	if plan.Duration <= 0 || plan.Warmup < 0 || plan.Duration > math.MaxInt64-2*time.Minute || plan.Warmup > math.MaxInt64-2*time.Minute-plan.Duration {
 		return plan, fmt.Errorf("invalid measurement window: warmup=%s duration=%s", plan.Warmup, plan.Duration)
+	}
+	if !plan.Legacy {
+		if !seen[plan.Name] {
+			return plan, fmt.Errorf("benchmark %q is not configured", plan.Name)
+		}
+		for _, e := range entries {
+			if e.Name == plan.Name && (e.Tool != nil || e.Args != nil || e.Matrix != nil || e.StorageMode != nil) {
+				return plan, fmt.Errorf("benchmark %s: use programs; legacy tool, args, matrix and storage_mode are not supported here", plan.Name)
+			}
+		}
+		plan.Cases = nil
+	}
+	plan.Environment.ResultsDir = filepath.Join(plan.Environment.WorkDir, "runs")
+	if err := plan.resolvePrograms(); err != nil {
+		return plan, err
 	}
 	return plan, nil
 }

@@ -1,15 +1,260 @@
+# Default 68-combination I/O sweep and Redis CPU profiling. Adjust CPU sets and huatuo_dir.
 environment:
   huatuo_dir: /opt/huatuo
   work_dir: /mnt/benchmark
-  results_dir: /var/lib/huatuo-benchmark/runs
-
+images_file: images.lock.yaml
 defaults:
-  rounds: 3
+  rounds: 10
   order: swap_each_round
-
-scenarios:
-  - name: iotracing
-    storage_mode: host_file
-    warmup: 2s
-    duration: 15s
+  warmup: 10s
+  duration: 60s
+benchmarks:
+- name: iotracing
+  rounds: 3
+  warmup: 2s
+  duration: 15s
+  programs:
+  - name: fio
+    load: loadgen
     tool: fio
+    cpus: 0-3
+    args:
+    - --name=huatuo-benchmark
+    - --ioengine=libaio
+    - --direct=1
+    - --directory={runtime_dir}/fio
+    - --filename_format=job.$jobnum
+    - --allow_file_create=0
+    - --cpus_allowed_policy=split
+    - --cpus_allowed={program_cpus}
+    - --group_reporting
+    - --randrepeat=1
+    - --randseed={round}
+    - --time_based
+    - --ramp_time={warmup_seconds}
+    - --runtime={duration_seconds}
+    - --output-format=json
+    - --output={raw_dir}/fio.json
+    matrix:
+    - --rw:
+      - read
+      --iodepth:
+      - '16'
+      --bs:
+      - 4k
+      - 16k
+      - 64k
+      - 256k
+      - 1m
+      --numjobs:
+      - '4'
+    - --rw:
+      - read
+      --iodepth:
+      - '16'
+      --bs:
+      - 4k
+      --numjobs:
+      - '1'
+      - '2'
+      - '8'
+      - '16'
+    - --rw:
+      - read
+      --iodepth:
+      - '1'
+      - '2'
+      - '4'
+      - '8'
+      - '32'
+      - '64'
+      - '128'
+      - '256'
+      --bs:
+      - 4k
+      --numjobs:
+      - '4'
+    - --rw:
+      - write
+      --iodepth:
+      - '16'
+      --bs:
+      - 4k
+      - 16k
+      - 64k
+      - 256k
+      - 1m
+      --numjobs:
+      - '4'
+    - --rw:
+      - write
+      --iodepth:
+      - '16'
+      --bs:
+      - 4k
+      --numjobs:
+      - '1'
+      - '2'
+      - '8'
+      - '16'
+    - --rw:
+      - write
+      --iodepth:
+      - '1'
+      - '2'
+      - '4'
+      - '8'
+      - '32'
+      - '64'
+      - '128'
+      - '256'
+      --bs:
+      - 4k
+      --numjobs:
+      - '4'
+    - --rw:
+      - randread
+      --iodepth:
+      - '256'
+      --bs:
+      - 4k
+      - 16k
+      - 64k
+      - 256k
+      - 1m
+      --numjobs:
+      - '1'
+    - --rw:
+      - randread
+      --iodepth:
+      - '256'
+      --bs:
+      - 4k
+      --numjobs:
+      - '2'
+      - '4'
+      - '8'
+      - '16'
+    - --rw:
+      - randread
+      --iodepth:
+      - '1'
+      - '2'
+      - '4'
+      - '8'
+      - '16'
+      - '32'
+      - '64'
+      - '128'
+      --bs:
+      - 4k
+      --numjobs:
+      - '1'
+    - --rw:
+      - randwrite
+      --iodepth:
+      - '256'
+      --bs:
+      - 4k
+      - 16k
+      - 64k
+      - 256k
+      - 1m
+      --numjobs:
+      - '1'
+    - --rw:
+      - randwrite
+      --iodepth:
+      - '256'
+      --bs:
+      - 4k
+      --numjobs:
+      - '2'
+      - '4'
+      - '8'
+      - '16'
+    - --rw:
+      - randwrite
+      --iodepth:
+      - '1'
+      - '2'
+      - '4'
+      - '8'
+      - '16'
+      - '32'
+      - '64'
+      - '128'
+      --bs:
+      - 4k
+      --numjobs:
+      - '1'
+  - name: iotracing
+    load: factor
+    tool: '{huatuo_dir}/bin/iotracing'
+    cpus: 4-5
+    args:
+    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --device={device}
+    - --duration={capture_seconds}
+    - --output=json
+    - --max-process=4096
+    - --max-files-per-process=4096
+- name: cpu.profiler
+  programs:
+  - name: redis
+    load: server
+    tool: docker
+    image: docker.io/library/redis:7.2.5@sha256:3aaec283e6e593bde528077d60280ac1589887067a39273348860837c9346d7e
+    command: redis-server
+    cpus: 0-3
+    args:
+    - --save
+    - ''
+    - --appendonly
+    - 'no'
+  - name: memtier
+    load: loadgen
+    tool: docker
+    image: docker.io/redislabs/memtier_benchmark@sha256:f7bf8bb665100443e5737a02cf0ce0566d731084aafd2fe76d5e3a38f3a95d7b
+    cpus: 4-7
+    args:
+    - --server={redis_host}
+    - --port=6379
+    - --key-prefix={redis_prefix}
+    - --key-minimum=1
+    - --key-maximum=10000
+    - --threads=1
+    - --clients=100
+    - --ratio=0:1
+    - --key-pattern=R:R
+    - --data-size=64
+    - --pipeline=1
+    - --test-time={phase_seconds}
+    - --print-percentiles=99
+    - --json-out-file=/results/memtier.json
+  - name: profiler
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    cpus: 8-9
+    args:
+    - --type=cpu
+    - --language=c
+    - --pid={workload_pid}
+    - --thread-group
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'

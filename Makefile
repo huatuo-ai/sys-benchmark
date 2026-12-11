@@ -17,7 +17,7 @@ GO ?= go
 .PHONY: build test vet test-report check clean
 
 build:
-	$(GO) build -o huatuo-benchmark ./cmd/huatuo-benchmark
+	$(GO) build -o sys-benchmark ./cmd/sys-benchmark
 
 test:
 	$(GO) test ./...
@@ -26,9 +26,9 @@ vet:
 	$(GO) vet ./...
 
 test-report: build
-	BENCHMARK_BIN="$(CURDIR)/huatuo-benchmark" bash integration/test_report.sh
+	BENCHMARK_BIN="$(CURDIR)/sys-benchmark" bash integration/test_report.sh
 
 check: vet test test-report
 
 clean:
-	$(RM) ./huatuo-benchmark
+	$(RM) ./sys-benchmark

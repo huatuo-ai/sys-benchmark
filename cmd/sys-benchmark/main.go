@@ -22,43 +22,64 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/cpu"
 	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/metrics"
 	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/storage"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/impact"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 	"github.com/huatuo-ai/sys-benchmark/internal/runner"
-	"github.com/huatuo-ai/sys-benchmark/internal/workload"
+	"github.com/huatuo-ai/sys-benchmark/workloads/fio"
+	"github.com/huatuo-ai/sys-benchmark/workloads/redis"
 )
 
-const usage = `huatuo-benchmark run <iotracing|metrics.scrape> [--charts <file>]
-huatuo-benchmark status [<run-id>]
-huatuo-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]
+const usage = `sys-benchmark run <benchmark> [--config <file>] [--charts <file>]
+sys-benchmark status [<run-id>]
+sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]
+sys-benchmark load <elasticsearch|etcd|flink|ray|nats> --help
 
-配置文件 bench.yaml 位于当前目录。run 在后台执行，status 查询进度或离线输出报告。`
+benchmark: iotracing, metrics.scrape, cpu.scheduler, cpu.profiler,
+cpu.profiler.elasticsearch, cpu.profiler.etcd, cpu.profiler.flink,
+cpu.profiler.ray, cpu.profiler.nats
+
+--config 默认读取当前目录 bench.yaml。run 在后台执行，status 查询进度或离线输出报告。`
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "load" {
+		return load(ctx, args[1:])
+	}
 	scenarios := map[string]runner.Scenario{
 		"metrics.scrape": {
 			Defaults:  metrics.Defaults(),
-			Cleanup:   metrics.Cleanup,
+			Cleanup:   redis.Cleanup,
 			Baseline:  "运行相同 bamai 与 Redis 负载，无主动抓取",
 			Candidate: "正式窗口定频抓取 bamai /metrics",
-			Validate:  workload.ValidateMemtier,
+			Validate:  metrics.Validate,
 			Open:      func(r *result.Recorder) runner.Session { return &metrics.Session{Recorder: r} },
 		},
 		"iotracing": {
 			Defaults:  storage.Defaults(),
 			Baseline:  "只运行 fio，轮号作为随机种子",
 			Candidate: "独立 iotracing 就绪后运行相同 fio 负载",
-			Validate:  workload.ValidateFio,
+			Validate:  storage.Validate,
 			Open:      func(r *result.Recorder) runner.Session { return &storage.Session{Recorder: r} },
-			Cleanup:   storage.Cleanup,
+			Cleanup:   fio.Cleanup,
 		},
 	}
+	for _, plan := range cpu.Plans() {
+		scenarios[plan.Name] = runner.Scenario{
+			Defaults:  plan,
+			Baseline:  "相同业务与压测，无 factor",
+			Candidate: "所有已配置 factor 就绪后执行相同负载",
+			Validate:  cpu.Validate,
+			Open:      func(r *result.Recorder) runner.Session { return &cpu.Session{Recorder: r} },
+		}
+	}
+
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Println(usage)
 		return nil
@@ -69,13 +90,17 @@ func run(ctx context.Context, args []string) error {
 	if args[0] != "run" && args[0] != "status" {
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
-	cfg, err := config.Load("bench.yaml")
+	configPath, args, err := configurationArgs(args)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
 	if args[0] == "run" {
 		if len(args) < 2 {
-			return fmt.Errorf("usage: huatuo-benchmark run <iotracing|metrics.scrape>")
+			return fmt.Errorf("usage: sys-benchmark run <benchmark>")
 		}
 		scenario, ok := scenarios[args[1]]
 		if !ok {
@@ -113,22 +138,33 @@ func run(ctx context.Context, args []string) error {
 		id = args[1]
 	case len(args) == 1:
 	default:
-		return fmt.Errorf("usage: huatuo-benchmark status [<run-id> | --impact-report <run-id>]")
+		return fmt.Errorf("usage: sys-benchmark status [<run-id> | --impact-report <run-id>]")
+	}
+	roots := []string{}
+	if cfg.Environment.WorkDir != "" {
+		roots = append(roots, filepath.Join(cfg.Environment.WorkDir, "runs"))
+	}
+	if cfg.Environment.ResultsDir != "" && (len(roots) == 0 || roots[0] != cfg.Environment.ResultsDir) {
+		roots = append(roots, cfg.Environment.ResultsDir)
 	}
 	if offline {
 		if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
 			return fmt.Errorf("invalid run id %q", id)
+		}
+		archiveDir, err := runner.ArchiveDirectory(roots, id)
+		if err != nil {
+			return err
 		}
 		output, requested, err := chartOptions(args[3:], true)
 		if err != nil {
 			return err
 		}
 		if output != "" {
-			return impact.Save(filepath.Join(cfg.Environment.ResultsDir, id), output, requested)
+			return impact.Save(archiveDir, output, requested)
 		}
-		return impact.Render(filepath.Join(cfg.Environment.ResultsDir, id), os.Stdout)
+		return impact.Render(archiveDir, os.Stdout)
 	}
-	dir, s, err := runner.Find(cfg.Environment.ResultsDir, id)
+	dir, s, err := runner.FindInRoots(roots, id)
 	if err != nil {
 		return err
 	}
@@ -194,4 +230,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func configurationArgs(args []string) (string, []string, error) {
+	path := "bench.yaml"
+	var filtered []string
+	seen := false
+	for i := 0; i < len(args); i++ {
+		value, joined := strings.CutPrefix(args[i], "--config=")
+		if !joined && args[i] != "--config" {
+			filtered = append(filtered, args[i])
+			continue
+		}
+		if seen {
+			return "", nil, fmt.Errorf("--config may only be specified once")
+		}
+		seen = true
+		if !joined {
+			i++
+			if i >= len(args) {
+				return "", nil, fmt.Errorf("--config requires a path")
+			}
+			value = args[i]
+		}
+		if value == "" || strings.HasPrefix(value, "--") {
+			return "", nil, fmt.Errorf("--config requires a nonempty path")
+		}
+		path = value
+	}
+	return path, filtered, nil
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package workload
+package fio
 
 import (
 	"os"
@@ -31,10 +31,10 @@ func TestFioArgs(t *testing.T) {
 		Warmup:   2 * time.Second,
 		Args:     []string{"--direct=1", "--rw=randread", "--norandommap", "--iodepth=256", "--bs", "4k"},
 	}
-	if err := ValidateFio(plan); err != nil {
+	if err := ValidateLegacy(plan); err != nil {
 		t.Fatal(err)
 	}
-	args := FioArgs(plan, "/mnt/private file", "/tmp/out", "4", 3)
+	args := config.FioArgs(plan, "/mnt/private file", "/tmp/out", "4", 3)
 	if !slices.Equal(args[1:1+len(plan.Args)], plan.Args) {
 		t.Fatalf("raw arguments changed: %q", args)
 	}
@@ -46,16 +46,16 @@ func TestFioArgs(t *testing.T) {
 	for _, arg := range []string{"--runtime=60", "--output=/other", "--filename", "job.fio"} {
 		t.Run(arg, func(t *testing.T) {
 			plan.Args = []string{arg}
-			if err := ValidateFio(plan); err == nil {
+			if err := ValidateLegacy(plan); err == nil {
 				t.Fatal("accepted conflicting option")
 			}
 		})
 	}
 }
 
-func TestParseFio(t *testing.T) {
+func TestParse(t *testing.T) {
 	path := filepath.Join("..", "..", "integration", "testdata", "test_fio.json")
-	metrics, err := ParseFio(path, time.Second)
+	metrics, err := Parse(path, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestParseFio(t *testing.T) {
 			t.Errorf("%s = %v, want %v", k, metrics[k], want)
 		}
 	}
-	if _, err = ParseFio(path, time.Minute); err == nil {
+	if _, err = Parse(path, time.Minute); err == nil {
 		t.Fatal("accepted partial window")
 	}
 	data, err := os.ReadFile(path)
@@ -79,7 +79,7 @@ func TestParseFio(t *testing.T) {
 	if err = os.WriteFile(missing, []byte(strings.Replace(string(data), "\"bw_bytes\"", "\"missing\"", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = ParseFio(missing, time.Second); err == nil {
+	if _, err = Parse(missing, time.Second); err == nil {
 		t.Fatal("accepted missing rate")
 	}
 }

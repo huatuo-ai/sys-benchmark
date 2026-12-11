@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
@@ -127,12 +128,37 @@ func environment(m *result.Manifest) []environmentField {
 	if m.Plan.Name == "metrics.scrape" {
 		component = "huatuo-bamai"
 	}
+	if m.Plan.Name == "cpu.scheduler" {
+		component = "huatuo-bamai"
+	} else if strings.HasPrefix(m.Plan.Name, "cpu.profiler") {
+		component = "profiler"
+	}
+	binaryName := "sys-benchmark"
+	if _, ok := sw[binaryName]; !ok {
+		// Existing archives retain the old metadata key and executable identity.
+		binaryName = "huatuo-benchmark"
+	}
 	tool := m.Plan.Tool
 	if tool == "" && component == "iotracing" {
 		tool = "fio"
 	}
+	if len(m.Plan.Programs) > 0 {
+		var tools []string
+		for _, program := range m.Plan.Programs {
+			if program.Load != config.LoadGenerator {
+				continue
+			}
+			name := strings.ReplaceAll(program.Tool, "{benchmark_bin}", binaryName)
+			name = strings.ReplaceAll(name, "{huatuo_dir}", m.Plan.Environment.HuatuoDir)
+			if program.Image != "" {
+				name += " " + program.Image
+			}
+			tools = append(tools, name)
+		}
+		tool = strings.Join(tools, "; ")
+	}
 	version, _, _ := strings.Cut(sw[tool], "\n")
-	build := strings.Fields(sw["huatuo-benchmark"])
+	build := strings.Fields(sw[binaryName])
 	revision := missing
 	if len(build) > 2 {
 		revision = build[len(build)-1]
@@ -147,7 +173,7 @@ func environment(m *result.Manifest) []environmentField {
 	return append(description,
 		environmentField{"负载工具", tool + " " + available(strings.TrimPrefix(version, tool+"-"))},
 		environmentField{"华佗版本", available(field(sw[component], "version", ":")) + "，commit " + available(commit)},
-		environmentField{"huatuo-benchmark", available(strings.Join(build, " ")) + "，commit " + revision})
+		environmentField{binaryName, available(strings.Join(build, " ")) + "，commit " + revision})
 }
 
 func keys[V any](m map[string]V) []string {

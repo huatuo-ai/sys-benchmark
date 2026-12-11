@@ -43,7 +43,7 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.StorageMode != config.StorageHostFile || p.Rounds != 5 || p.Warmup != 0 || p.Duration != 3*time.Second || len(p.Args) != 1 || p.Environment.ResultsDir != filepath.Join(filepath.Dir(path), "runs") {
+	if p.StorageMode != config.StorageHostFile || p.Rounds != 5 || p.Warmup != 0 || p.Duration != 3*time.Second || len(p.Args) != 1 || p.Environment.ResultsDir != filepath.Join(filepath.Dir(path), "work", "runs") {
 		t.Fatalf("bad precedence or relative paths: %+v", p)
 	}
 	write("environment: {results_dir: runs}\ndefaults: {ronds: 4}\n")

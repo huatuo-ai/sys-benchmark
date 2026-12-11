@@ -24,16 +24,27 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 type Command struct {
-	Case  int      `json:"case,omitempty"`
-	Round int      `json:"round,omitempty"`
-	Group string   `json:"group,omitempty"`
-	Argv  []string `json:"argv"`
+	Directory string          `json:"directory,omitempty"`
+	Program   string          `json:"program,omitempty"`
+	Load      config.LoadKind `json:"load,omitempty"`
+	Started   time.Time       `json:"started,omitempty"`
+	Finished  time.Time       `json:"finished,omitempty"`
+	ExitCode  *int            `json:"exit_code,omitempty"`
+	Stdout    string          `json:"stdout,omitempty"`
+	Stderr    string          `json:"stderr,omitempty"`
+	Case      int             `json:"case,omitempty"`
+	Round     int             `json:"round,omitempty"`
+	Group     string          `json:"group,omitempty"`
+	Argv      []string        `json:"argv"`
 }
 
 type Manifest struct {
+	Directory string            `json:"directory,omitempty"`
+	Owned     []Resource        `json:"owned_resources,omitempty"`
+	Images    map[string]string `json:"images,omitempty"`
 	Skipped   map[int]string    `json:"skipped,omitempty"`
 	Baseline  string            `json:"baseline"`
 	Candidate string            `json:"candidate"`
@@ -48,15 +59,18 @@ type Manifest struct {
 }
 
 type Sample struct {
-	Case     int                `json:"case,omitempty"`
-	Round    int                `json:"round"`
-	Group    string             `json:"group"`
-	Started  time.Time          `json:"started"`
-	Finished time.Time          `json:"finished"`
-	Raw      string             `json:"raw"`
-	Metrics  map[string]float64 `json:"metrics,omitempty"`
-	Evidence string             `json:"evidence,omitempty"`
-	Error    string             `json:"error,omitempty"`
+	Window      Window             `json:"window,omitempty"`
+	Diagnostics map[string]float64 `json:"diagnostics,omitempty"`
+	Profiles    []ProfileEvidence  `json:"profiles,omitempty"`
+	Case        int                `json:"case,omitempty"`
+	Round       int                `json:"round"`
+	Group       string             `json:"group"`
+	Started     time.Time          `json:"started"`
+	Finished    time.Time          `json:"finished"`
+	Raw         string             `json:"raw"`
+	Metrics     map[string]float64 `json:"metrics,omitempty"`
+	Evidence    string             `json:"evidence,omitempty"`
+	Error       string             `json:"error,omitempty"`
 }
 
 type Summary struct {
@@ -126,4 +140,42 @@ func (r *Recorder) Record(round int, group string, argv []string) error {
 		Argv:  argv,
 	})
 	return Save(filepath.Join(r.Dir, "manifest.json"), r.Manifest)
+}
+
+// Window is the actual timed interval, excluding preparation and output encoding.
+type Window struct {
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+}
+
+// Measurement contains only the business interval, excluding setup and encoding.
+type Measurement struct {
+	Start          time.Time          `json:"start"`
+	Finish         time.Time          `json:"finish"`
+	Metrics        map[string]float64 `json:"metrics"`
+	Completed      uint64             `json:"completed,omitempty"`
+	LatencyBuckets []uint64           `json:"latency_buckets,omitempty"`
+	LatencySchema  string             `json:"latency_schema,omitempty"`
+}
+
+type ProfileEvidence struct {
+	Kind     string    `json:"kind,omitempty"`
+	Program  string    `json:"program"`
+	PIDs     []int     `json:"pids"`
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Files    []string  `json:"files"`
+	Weight   uint64    `json:"weight"`
+}
+
+// Resource persists ownership before acquisition so interruption cleanup is bounded.
+type Resource struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Program    string `json:"program"`
+	ID         string `json:"id,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+	BootID     string `json:"boot_id,omitempty"`
+	StartTicks string `json:"start_ticks,omitempty"`
+	State      string `json:"state"`
 }

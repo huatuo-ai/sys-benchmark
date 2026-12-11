@@ -123,7 +123,7 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 	if err := result.Load(filepath.Join(archiveDir, "result.json"), &s); err != nil {
 		return nil, err
 	}
-	if (m.Schema != 1 && m.Schema != result.SchemaVersion) || s.Schema != m.Schema || s.ID != m.ID {
+	if (m.Schema != 1 && m.Schema != 2 && m.Schema != result.SchemaVersion) || s.Schema != m.Schema || s.ID != m.ID {
 		return nil, fmt.Errorf("incompatible or mismatched report archive")
 	}
 

@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/command"
+	"github.com/huatuo-ai/sys-benchmark/internal/container"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
 	"github.com/huatuo-ai/sys-benchmark/internal/impact"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
@@ -51,14 +53,13 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 			return err
 		}
 		s.Skipped = len(m.Skipped)
-		for i := range max(1, len(m.Plan.Cases)) {
-			if len(m.Plan.Cases) > 0 {
+		for i := range max(1, len(m.Plan.Combinations)) {
+			if len(m.Plan.Combinations) > 0 {
 				if _, skip := m.Skipped[i+1]; skip {
 					continue
 				}
 				s.Case = i + 1
-				c := m.Plan.Cases[i]
-				s.CaseLabel = fmt.Sprintf("%s / %s / QD %d / %d jobs", c.Mode, c.Block, c.Depth, c.Jobs)
+				s.CaseLabel = m.Plan.Combinations[i].Description()
 
 			}
 			rec.Case = s.Case
@@ -73,9 +74,12 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	runErr := work()
 	failedPhase := s.Phase
 	stageErr := update("资源清理")
-	var cleanErr error
+	rec.Case = s.Case
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cleanupCancel()
+	cleanErr := errors.Join(command.Cleanup(cleanupCtx, rec), container.Cleanup(cleanupCtx, rec))
 	if scenario.Cleanup != nil {
-		cleanErr = scenario.Cleanup(context.WithoutCancel(ctx), m)
+		cleanErr = errors.Join(cleanErr, scenario.Cleanup(cleanupCtx, m))
 	}
 	s.Cleanup = "已清理"
 	if cleanErr != nil {

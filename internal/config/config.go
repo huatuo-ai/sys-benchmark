@@ -40,7 +40,8 @@ type Settings struct {
 	Duration *time.Duration `yaml:"duration"`
 }
 
-type entry struct {
+type Benchmark struct {
+	Programs       []Program      `yaml:"programs,omitempty"`
 	StorageMode    *StorageMode   `yaml:"storage_mode,omitempty"`
 	Matrix         Matrix         `yaml:"matrix,omitempty"`
 	ScrapeInterval *time.Duration `yaml:"scrape_interval,omitempty"`
@@ -53,7 +54,9 @@ type entry struct {
 type Config struct {
 	Environment Environment `yaml:"environment"`
 	Defaults    Settings    `yaml:"defaults,omitempty"`
-	Scenarios   []entry     `yaml:"scenarios"`
+	Benchmarks  []Benchmark `yaml:"benchmarks,omitempty"`
+	Scenarios   []Benchmark `yaml:"scenarios,omitempty"`
+	ImagesFile  string      `yaml:"images_file,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -70,8 +73,24 @@ func Load(path string) (Config, error) {
 			*dir = abs
 		}
 	}
+	if cfg.Benchmarks != nil && cfg.Scenarios != nil {
+		return cfg, errors.New("benchmarks and legacy scenarios cannot be used together")
+	}
+	if cfg.Environment.ResultsDir == "" && cfg.Environment.WorkDir == "" {
+		return cfg, errors.New("environment.work_dir or legacy results_dir is required")
+	}
 	if cfg.Environment.ResultsDir == "" {
-		return cfg, errors.New("environment.results_dir is required")
+		cfg.Environment.ResultsDir = filepath.Join(cfg.Environment.WorkDir, "runs")
+	}
+	if cfg.ImagesFile == "" {
+		cfg.ImagesFile = filepath.Join(filepath.Dir(path), "configs/images.lock.yaml")
+	} else if !filepath.IsAbs(cfg.ImagesFile) {
+		cfg.ImagesFile = filepath.Join(filepath.Dir(path), cfg.ImagesFile)
+	}
+	imagesPath, err := filepath.Abs(cfg.ImagesFile)
+	cfg.ImagesFile = imagesPath
+	if err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }

@@ -35,7 +35,7 @@ func CheckConflict() error {
 			return err
 		}
 		switch strings.TrimSpace(string(b)) {
-		case "huatuo-bamai", "iotracing":
+		case "huatuo-bamai", "iotracing", "profiler":
 			return fmt.Errorf("conflicting Huatuo process %s (%s)", filepath.Base(filepath.Dir(f)), strings.TrimSpace(string(b)))
 		}
 	}

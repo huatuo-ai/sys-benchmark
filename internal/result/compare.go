@@ -16,6 +16,7 @@ package result
 
 import (
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -51,6 +52,9 @@ func Compare(a, b Sample) ([]Difference, error) {
 		candidate, ok := b.Metrics[k]
 		if !ok {
 			return nil, fmt.Errorf("candidate missing %s in round %d", k, a.Round)
+		}
+		if math.IsNaN(base) || math.IsInf(base, 0) || math.IsNaN(candidate) || math.IsInf(candidate, 0) {
+			return nil, fmt.Errorf("non-finite metric %s", k)
 		}
 		diff := Difference{
 			Case:      a.Case,

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package storage
+package fio
 
 import (
 	"context"
@@ -36,9 +36,11 @@ func Cleanup(ctx context.Context, m *result.Manifest) error {
 	if root == "" {
 		return nil
 	}
-	if !filepath.IsLocal(m.ID) || filepath.Base(m.ID) != m.ID || root != filepath.Join(m.Plan.Environment.WorkDir, ".huatuo-benchmark-"+m.ID) {
+	modern := filepath.Join(m.Directory, "runtime", "fio")
+	if !filepath.IsLocal(m.ID) || filepath.Base(m.ID) != m.ID || (root != filepath.Join(m.Plan.Environment.WorkDir, ".huatuo-benchmark-"+m.ID) && (m.Directory == "" || root != modern)) {
 		return fmt.Errorf("unexpected recorded work directory %q", root)
 	}
+
 	info, err := os.Lstat(root)
 	if os.IsNotExist(err) {
 		return nil

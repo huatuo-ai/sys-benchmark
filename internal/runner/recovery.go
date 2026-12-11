@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/command"
+	"github.com/huatuo-ai/sys-benchmark/internal/container"
 	"github.com/huatuo-ai/sys-benchmark/internal/impact"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
@@ -53,8 +55,13 @@ func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) 
 	if !ok {
 		return fmt.Errorf("unknown scenario in archive: %s", m.Plan.Name)
 	}
+	if m.Directory != "" && m.Directory != dir {
+		return fmt.Errorf("copied archive cannot recover original resources")
+	}
+	rec := &result.Recorder{Dir: dir, Manifest: &m}
+	err = errors.Join(command.Cleanup(ctx, rec), container.Cleanup(ctx, rec))
 	if scenario.Cleanup != nil {
-		err = scenario.Cleanup(ctx, &m)
+		err = errors.Join(err, scenario.Cleanup(ctx, &m))
 	}
 	if err != nil {
 		return fmt.Errorf("recover previous run %s: %w", dir, err)
@@ -82,6 +89,7 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	pending := map[[2]int]map[string]result.Sample{}
 	if err == nil {
 		defer f.Close()
 		scanner := bufio.NewScanner(f)
@@ -93,15 +101,24 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 				break
 			}
 			s.Samples = append(s.Samples, sample)
-			n := len(s.Samples)
-			if n%2 != 0 {
+			key := [2]int{sample.Case, sample.Round}
+			if pending[key] == nil {
+				pending[key] = map[string]result.Sample{}
+			}
+			if _, exists := pending[key][sample.Group]; exists {
+				s.Error += "；重复组别样本"
 				continue
 			}
-			pair, err := result.Compare(s.Samples[n-2], sample)
+			pending[key][sample.Group] = sample
+			if len(pending[key]) != 2 {
+				continue
+			}
+			pair, err := result.Compare(pending[key]["baseline"], pending[key]["candidate"])
 			if err != nil {
 				s.Error += "；" + err.Error()
 				continue
 			}
+
 			s.ValidPairs++
 			s.Differences = append(s.Differences, pair...)
 		}
