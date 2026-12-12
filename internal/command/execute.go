@@ -91,17 +91,18 @@ func Start(ctx context.Context, rec *result.Recorder, program config.Program, va
 		return nil, err
 	}
 	defer log.Close()
-	if err = rec.Record(round, group, argv); err != nil {
-		return nil, err
-	}
-	index := len(rec.Manifest.Commands) - 1
-	entry := &rec.Manifest.Commands[index]
-	entry.Program = program.Name
-	entry.Directory = raw
-	entry.Load = program.Load
-	entry.Started = time.Now()
-	entry.Stdout = stdout
-	entry.Stderr = stderr
+	index := len(rec.Manifest.Commands)
+	rec.Manifest.Commands = append(rec.Manifest.Commands, result.Command{
+		Case:      rec.Case,
+		Round:     round,
+		Group:     group,
+		Argv:      argv,
+		Program:   program.Name,
+		Directory: raw,
+		Load:      program.Load,
+		Stdout:    stdout,
+		Stderr:    stderr,
+	})
 	if err = result.Save(filepath.Join(rec.Dir, "manifest.json"), rec.Manifest); err != nil {
 		return nil, err
 	}
@@ -116,7 +117,9 @@ func Start(ctx context.Context, rec *result.Recorder, program config.Program, va
 	if err = cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", program.Name, err)
 	}
-	p := &Process{Argv: argv, Started: entry.Started, Stdout: stdout, Stderr: stderr, cmd: cmd, done: make(chan struct{}), rec: rec, commandIndex: index, resourceIndex: -1}
+	started := time.Now()
+	rec.Manifest.Commands[index].Started = started
+	p := &Process{Argv: argv, Started: started, Stdout: stdout, Stderr: stderr, cmd: cmd, done: make(chan struct{}), rec: rec, commandIndex: index, resourceIndex: -1}
 	p.Identity, err = host.ReadProcess(cmd.Process.Pid)
 	if err == nil {
 		p.resourceIndex = len(rec.Manifest.Owned)

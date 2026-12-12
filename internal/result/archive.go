@@ -58,19 +58,35 @@ type Manifest struct {
 	Commands  []Command         `json:"commands"`
 }
 
+// FioPreparation records the file range and launch timing for one sample.
+type FioPreparation struct {
+	Pool         string        `json:"pool"`
+	Inodes       []uint64      `json:"inodes"`
+	BytesPerJob  int64         `json:"bytes_per_job"`
+	BytesWritten int64         `json:"bytes_written"`
+	Started      time.Time     `json:"started"`
+	Finished     time.Time     `json:"finished,omitzero"`
+	Scheduled    time.Time     `json:"scheduled,omitzero"`
+	TracerReady  time.Time     `json:"tracer_ready,omitzero"`
+	FioStarted   time.Time     `json:"fio_started,omitzero"`
+	LaunchDelay  time.Duration `json:"launch_delay_ns"`
+}
+
 type Sample struct {
-	Window      Window             `json:"window,omitempty"`
-	Diagnostics map[string]float64 `json:"diagnostics,omitempty"`
-	Profiles    []ProfileEvidence  `json:"profiles,omitempty"`
-	Case        int                `json:"case,omitempty"`
-	Round       int                `json:"round"`
-	Group       string             `json:"group"`
-	Started     time.Time          `json:"started"`
-	Finished    time.Time          `json:"finished"`
-	Raw         string             `json:"raw"`
-	Metrics     map[string]float64 `json:"metrics,omitempty"`
-	Evidence    string             `json:"evidence,omitempty"`
-	Error       string             `json:"error,omitempty"`
+	Preparation   *FioPreparation    `json:"fio_preparation,omitempty"`
+	InvalidReason string             `json:"invalid_reason,omitempty"`
+	Window        Window             `json:"window,omitempty"`
+	Diagnostics   map[string]float64 `json:"diagnostics,omitempty"`
+	Profiles      []ProfileEvidence  `json:"profiles,omitempty"`
+	Case          int                `json:"case,omitempty"`
+	Round         int                `json:"round"`
+	Group         string             `json:"group"`
+	Started       time.Time          `json:"started"`
+	Finished      time.Time          `json:"finished"`
+	Raw           string             `json:"raw"`
+	Metrics       map[string]float64 `json:"metrics,omitempty"`
+	Evidence      string             `json:"evidence,omitempty"`
+	Error         string             `json:"error,omitempty"`
 }
 
 type Summary struct {

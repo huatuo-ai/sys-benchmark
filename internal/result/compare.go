@@ -35,7 +35,7 @@ func Compare(a, b Sample) ([]Difference, error) {
 	if a.Group == "candidate" {
 		a, b = b, a
 	}
-	if a.Group != "baseline" || b.Group != "candidate" || a.Case != b.Case || a.Round != b.Round || a.Error != "" || b.Error != "" {
+	if a.Group != "baseline" || b.Group != "candidate" || a.Case != b.Case || a.Round != b.Round || a.Error != "" || b.Error != "" || a.InvalidReason != "" || b.InvalidReason != "" {
 		return nil, fmt.Errorf("incomplete pair in round %d", a.Round)
 	}
 	if len(a.Metrics) == 0 || len(a.Metrics) != len(b.Metrics) {

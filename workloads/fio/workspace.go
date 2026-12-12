@@ -34,9 +34,9 @@ import (
 
 type Workspace struct {
 	Archive   *result.Recorder
-	Directory string
+	directory string
 	Device    string
-	Inodes    []uint64
+	pools     map[string]*filePool
 }
 
 func (w *Workspace) Prepare(ctx context.Context) error {
@@ -63,37 +63,54 @@ func (w *Workspace) Prepare(ctx context.Context) error {
 	if maximum == 0 {
 		return nil
 	}
-	w.Directory = filepath.Join(w.Archive.Dir, "runtime", "fio")
-	if err := os.MkdirAll(filepath.Dir(w.Directory), 0700); err != nil {
+	w.directory = filepath.Join(w.Archive.Dir, "runtime", "fio")
+	if err := os.MkdirAll(filepath.Dir(w.directory), 0700); err != nil {
 		return err
 	}
-	if err := os.Mkdir(w.Directory, 0700); err != nil {
+	if err := os.Mkdir(w.directory, 0700); err != nil {
 		return err
 	}
-	m.Resources["private_root"] = w.Directory
+	m.Resources["private_root"] = w.directory
 	if err := result.Save(filepath.Join(w.Archive.Dir, "manifest.json"), m); err != nil {
 		return err
 	}
 	var fs syscall.Statfs_t
-	if err := syscall.Statfs(w.Directory, &fs); err != nil {
+	if err := syscall.Statfs(w.directory, &fs); err != nil {
 		return err
 	}
-	if fs.Bavail*uint64(fs.Bsize) < uint64(maximum)*jobFileSize {
-		return fmt.Errorf("insufficient free space for %d fio files", maximum)
+	if fs.Bavail*uint64(fs.Bsize) < uint64(maximum)*2*jobFileSize {
+		return fmt.Errorf("insufficient space for two pools of %d fio files", maximum)
 	}
 	var err error
-	w.Device, err = w.ArchiveOutput(ctx, []string{"findmnt", "-n", "-o", "MAJ:MIN", "--target", w.Directory})
+	w.Device, err = w.ArchiveOutput(ctx, []string{"findmnt", "-n", "-o", "MAJ:MIN", "--target", w.directory})
 	if err != nil {
 		return err
 	}
 	m.Resources["device"] = w.Device
-	m.Resources["测试文件"] = fmt.Sprintf("宿主机普通文件，每个 job 独立预写 %d MiB，两组写入前恢复初始状态", jobFileSize>>20)
-	m.Software["测试文件系统"], err = w.ArchiveOutput(ctx, []string{"findmnt", "-n", "-o", "SOURCE,FSTYPE,OPTIONS", "--target", w.Directory})
+	m.Resources["测试文件"] = fmt.Sprintf("宿主机普通文件，读写分池，每 job %d MiB；每个样本覆写并逐文件 fsync", jobFileSize>>20)
+	m.Software["测试文件系统"], err = w.ArchiveOutput(ctx, []string{"findmnt", "-n", "-o", "SOURCE,FSTYPE,OPTIONS", "--target", w.directory})
 	if err != nil {
 		return err
 	}
-	w.Inodes = make([]uint64, maximum)
-	return errors.Join(prepareFiles(ctx, w.Directory, w.Inodes), result.Save(filepath.Join(w.Archive.Dir, "manifest.json"), m))
+	m.Resources["fio_job_bytes"] = strconv.Itoa(jobFileSize)
+	m.Resources["启动时序"] = fmt.Sprintf("末次 fsync 后 %s 启动 fio，允许迟到 %s", launchInterval, launchTolerance)
+	w.pools = make(map[string]*filePool)
+	for _, name := range []string{"read", "write"} {
+		pool := &filePool{
+			directory: filepath.Join(w.directory, name),
+			inodes:    make([]uint64, maximum),
+		}
+		if err := os.Mkdir(pool.directory, 0700); err != nil {
+			return err
+		}
+		initial := result.FioPreparation{Inodes: pool.inodes}
+		if err := pool.overwrite(ctx, &initial, true); err != nil {
+			return err
+		}
+		w.pools[name] = pool
+	}
+
+	return result.Save(filepath.Join(w.Archive.Dir, "manifest.json"), m)
 }
 
 func (w *Workspace) ArchiveOutput(ctx context.Context, argv []string) (string, error) {
@@ -109,9 +126,24 @@ func (w *Workspace) ArchiveOutput(ctx context.Context, argv []string) (string, e
 
 func (w *Workspace) Reset(ctx context.Context, sample *result.Sample) error {
 	c := w.Archive.Manifest.Plan.Cases[sample.Case-1]
-	if strings.Contains(c.Mode, "write") || strings.Contains(c.Mode, "rw") || strings.Contains(c.Mode, "trim") {
-		return prepareFiles(ctx, w.Directory, w.Inodes[:c.Jobs])
+	name := "write"
+	mode, _, _ := strings.Cut(c.Mode, ":")
+	if mode == "read" || mode == "randread" {
+		name = "read"
 	}
+	pool := w.pools[name]
+	prep := &result.FioPreparation{
+		Pool:        name,
+		Inodes:      make([]uint64, c.Jobs),
+		BytesPerJob: jobFileSize,
+		Started:     time.Now(),
+	}
+	sample.Preparation = prep
+	if err := pool.overwrite(ctx, prep, false); err != nil {
+		return err
+	}
+
+	prep.Scheduled = prep.Finished.Add(launchInterval)
 	return nil
 }
 
@@ -134,7 +166,17 @@ func (w *Workspace) Measure(ctx context.Context, sample *result.Sample, program 
 		}
 		args = append(args, rendered)
 	}
-	required := map[string]string{"--directory": w.Directory, "--output": filepath.Join(variables["raw_dir"], "fio.json"), "--output-format": "json", "--randseed": strconv.Itoa(sample.Round), "--filename_format": "job.$jobnum", "--cpus_allowed": cpu, "--cpus_allowed_policy": "split", "--allow_file_create": "0"}
+	required := map[string]string{
+		"--size":                strconv.Itoa(jobFileSize),
+		"--directory":           filepath.Join(w.directory, sample.Preparation.Pool),
+		"--output":              filepath.Join(variables["raw_dir"], "fio.json"),
+		"--output-format":       "json",
+		"--randseed":            strconv.Itoa(sample.Round),
+		"--filename_format":     "job.$jobnum",
+		"--cpus_allowed":        cpu,
+		"--cpus_allowed_policy": "split",
+		"--allow_file_create":   "0",
+	}
 	for name, expected := range required {
 		value, ok := config.Option(args, name)
 		if !ok || value != expected {
@@ -158,8 +200,13 @@ func (w *Workspace) Measure(ctx context.Context, sample *result.Sample, program 
 			return fmt.Errorf("fio %s=%s conflicts with configured window %s", name, value, expected)
 		}
 	}
-	if err = phase("fio 预热"); err != nil {
+	if err = phase("等待统一 fio 启动时间"); err != nil {
 		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Until(sample.Preparation.Scheduled)):
 	}
 	bounded, cancel := context.WithTimeout(ctx, p.Warmup+p.Duration+90*time.Second)
 	defer cancel()
@@ -167,7 +214,18 @@ func (w *Workspace) Measure(ctx context.Context, sample *result.Sample, program 
 	if err != nil {
 		return err
 	}
-	timer := time.NewTimer(p.Warmup)
+	prep := sample.Preparation
+	prep.FioStarted = process.Started
+	prep.LaunchDelay = process.Started.Sub(prep.Scheduled)
+	if prep.LaunchDelay > launchTolerance {
+		sample.InvalidReason = fmt.Sprintf("fio 启动迟到 %s，超过 %s", prep.LaunchDelay, launchTolerance)
+	}
+	if err = phase("fio 预热"); err != nil {
+		stop, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer release()
+		return errors.Join(err, process.Stop(stop, syscall.SIGTERM))
+	}
+	timer := time.NewTimer(time.Until(process.Started.Add(p.Warmup)))
 	defer timer.Stop()
 	select {
 	case <-bounded.Done():

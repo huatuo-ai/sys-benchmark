@@ -37,6 +37,7 @@ func ValidateLegacy(plan config.Plan) error {
 		"output":              "raw/fio.json",
 		"output-format":       "json",
 		"filename":            "private test file",
+		"size":                "fixed per-job file size",
 		"directory":           "private filesystem",
 		"filename_format":     "private test file",
 		"name":                "single benchmark job",

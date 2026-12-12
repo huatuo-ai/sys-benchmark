@@ -40,7 +40,11 @@ func TestCleanupPartialHostFiles(t *testing.T) {
 		},
 		Resources: map[string]string{"private_root": root},
 	}
-	for _, path := range []string{filepath.Join(workDir, "job.0"), filepath.Join(root, "job.0"), filepath.Join(root, "keep")} {
+	pool := filepath.Join(root, "read")
+	if err := os.Mkdir(pool, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(workDir, "job.0"), filepath.Join(pool, "job.0"), filepath.Join(root, "keep")} {
 		if err := os.WriteFile(path, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +53,7 @@ func TestCleanupPartialHostFiles(t *testing.T) {
 	if err := Cleanup(t.Context(), &m); err == nil {
 		t.Fatal("expected an error removing a nonempty private directory")
 	}
-	if _, err := os.Stat(filepath.Join(root, "job.0")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(pool, "job.0")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("partial job file still present: %v", err)
 	}
 	if err := os.Remove(filepath.Join(root, "keep")); err != nil {

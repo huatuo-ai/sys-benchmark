@@ -209,6 +209,43 @@ func applicationTable(b *bytes.Buffer, data *runComparison, rules *chartRules) {
 	}
 }
 
+// pairedChanges screens the two counterbalanced relative changes without
+// discarding either measurement. A positive change has the raw metric's sign.
+func pairedChanges(pairs *metricPairs) string {
+	const threshold = 5.0
+	var changes [2]float64
+	labels := [2]string{"—", "—"}
+	var classes [2]int
+	count := 0
+	for i := range changes {
+		d := pairs.byRound[i+1]
+		if d == nil || d.Percent == nil {
+			continue
+		}
+		changes[i] = *d.Percent
+		labels[i] = fmt.Sprintf("%+.2f%%", changes[i])
+		count++
+		switch {
+		case changes[i] >= threshold:
+			classes[i] = 1
+		case changes[i] <= -threshold:
+			classes[i] = -1
+		}
+	}
+	note := "阈值内"
+	switch {
+	case count < 2:
+		note = "样本不足"
+	case classes[0] != classes[1] && math.Abs(changes[0]-changes[1]) >= threshold:
+		note = "跨轮不一致"
+	case classes[0] == classes[1] && classes[0] != 0:
+		note = "同向变化，待确认"
+	case classes[0] != classes[1]:
+		note = "阈值附近"
+	}
+	return strings.Join(labels[:], " / ") + " | " + note
+}
+
 func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data *runComparison, rules *chartRules) {
 	storage := m.Plan.Name == "iotracing"
 	if storage {
@@ -228,7 +265,13 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		prefix = " 测试模式 | 队列深度 | 块大小 | jobs 数 |"
 		divider = "---|---:|---|---:|"
 	}
-	fmt.Fprintf(b, "|%s 有效配对 | 指标 | 基线测试 | %s | 影响变化 |\n|%s---:|---|---:|---:|---:|\n", prefix, test, divider)
+	paired := storage && m.Plan.Rounds == 2 && m.Resources["fio_job_bytes"] != ""
+	extra, extraDivider := "", ""
+	if paired {
+		extra = " 第一对 / 第二对相对差 | 判读 |"
+		extraDivider = "---:|---|"
+	}
+	fmt.Fprintf(b, "|%s 有效配对 | 指标 | 基线测试 | %s | 影响变化 |%s\n|%s---:|---|---:|---:|---:|%s\n", prefix, test, extra, divider, extraDivider)
 	for _, row := range data.cases {
 		c := row.io
 		writeRow := func(metric string, count int, values string) {
@@ -237,6 +280,13 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 				fmt.Fprintf(b, " %s |", cell(strconv.Itoa(row.caseNumber)+" / "+row.description))
 			}
 			if storage {
+				if paired {
+					detail := "— / — | 样本不足"
+					if pairs := row.byArchiveMetric[metric]; pairs != nil {
+						detail = pairedChanges(pairs)
+					}
+					values += " | " + detail
+				}
 				var mode string
 				mode, metric = ioLabels(c.Mode, metric)
 				fmt.Fprintf(b, " %s | %d | %s | %d |", cell(mode), c.Depth, cell(row.conditions["block_size"].label), c.Jobs)
@@ -275,6 +325,16 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		fmt.Fprint(b, "P99 为各轮正式窗口延迟 P99 的均值。")
 	}
 	fmt.Fprintln(b)
+	if paired {
+		fmt.Fprintln(b, "逐对相对差为（测试组－基线）/ 基线。吞吐与 IOPS 上升、P99 下降表示测试组表现更好。按 ±5% 分为上升、下降和阈值内。两对类别不同且相差至少 5 个百分点时标为跨轮不一致。")
+	}
+	if storage {
+		for _, sample := range s.Samples {
+			if reason := strings.TrimSpace(sample.InvalidReason + " " + sample.Error); reason != "" {
+				fmt.Fprintf(b, "\n- 组合 %d / 第 %d 对 / %s 无效，%s。\n", sample.Case, sample.Round, sample.Group, cell(reason))
+			}
+		}
+	}
 	if !storage {
 		fmt.Fprint(b, "\n### 逐组观测\n\n| 组合 | 轮次 | 组别 | 实际观测 |\n|---:|---:|---|---|\n")
 		for _, row := range s.Samples {

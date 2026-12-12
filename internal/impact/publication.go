@@ -147,6 +147,13 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 	if err != nil {
 		return nil, err
 	}
+	if m.Plan.Name == "iotracing" && m.Resources["fio_job_bytes"] != "" {
+		size, err := config.ParseBlockBytes(m.Resources["fio_job_bytes"])
+		if err != nil {
+			return nil, err
+		}
+		rules.legendNote += " File size: " + formatBlockBytes(size) + " per job."
+	}
 	var gallery string
 	requested := override
 	var archived *config.ChartConfigSnapshot

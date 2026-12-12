@@ -37,10 +37,10 @@ import (
 func Defaults() config.Plan {
 	plan := config.Plan{
 		Name:        "iotracing",
-		Revision:    4,
+		Revision:    5,
 		StorageMode: config.StorageHostFile,
 		Tool:        "fio",
-		Rounds:      3,
+		Rounds:      2,
 		Order:       "swap_each_round",
 		Warmup:      2 * time.Second,
 		Duration:    15 * time.Second,
@@ -98,6 +98,29 @@ func Validate(p config.Plan) error {
 	if p.Duration%time.Second != 0 || p.Warmup%time.Second != 0 {
 		return fmt.Errorf("fio measurement windows require whole seconds")
 	}
+	for _, combination := range p.Combinations {
+		for _, program := range combination.Programs {
+			if program.Load != config.LoadGenerator {
+				continue
+			}
+			for option, expected := range map[string]string{
+				"--size":      "{fio_job_bytes}",
+				"--directory": "{fio_dir}",
+			} {
+				value, ok := config.Option(program.Args, option)
+				if !ok || value != expected {
+					return fmt.Errorf("fio %s must equal %s for paired file preparation", option, expected)
+				}
+			}
+			// These options can redirect I/O away from the files or ranges we prepare.
+			for _, option := range []string{"--filename", "--opendir", "--offset", "--offset_increment", "--offset_align", "--filesize", "--file_append", "--nrfiles", "--unlink", "--unlink_each_loop", "--fill_device", "--fill_fs"} {
+				if _, ok := config.Option(program.Args, option); ok {
+					return fmt.Errorf("fio option %s conflicts with paired file preparation", option)
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -137,10 +160,30 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 	if err = os.MkdirAll(raw, 0700); err != nil {
 		return err
 	}
+	if err = phase("覆写并同步 fio 目标文件"); err != nil {
+		return err
+	}
 	if err = s.workspace.Reset(ctx, sample); err != nil {
 		return err
 	}
-	variables := map[string]string{"run_id": s.Manifest.ID, "round": strconv.Itoa(sample.Round), "huatuo_dir": p.Environment.HuatuoDir, "runtime_dir": filepath.Join(s.Dir, "runtime"), "raw_dir": raw, "warmup_seconds": strconv.FormatInt(int64(p.Warmup/time.Second), 10), "duration_seconds": strconv.FormatInt(int64(p.Duration/time.Second), 10), "phase_seconds": strconv.FormatInt(int64(p.Duration/time.Second), 10), "capture_seconds": strconv.FormatInt(int64((p.Warmup+p.Duration)/time.Second)+120, 10), "device": s.workspace.Device, "run_dir": s.Dir}
+	prep := sample.Preparation
+	runtimeDir := filepath.Join(s.Dir, "runtime")
+	variables := map[string]string{
+		"run_id":           s.Manifest.ID,
+		"round":            strconv.Itoa(sample.Round),
+		"huatuo_dir":       p.Environment.HuatuoDir,
+		"runtime_dir":      runtimeDir,
+		"raw_dir":          raw,
+		"warmup_seconds":   strconv.FormatInt(int64(p.Warmup/time.Second), 10),
+		"duration_seconds": strconv.FormatInt(int64(p.Duration/time.Second), 10),
+		"phase_seconds":    strconv.FormatInt(int64(p.Duration/time.Second), 10),
+		"capture_seconds":  strconv.FormatInt(int64((p.Warmup+p.Duration)/time.Second)+120, 10),
+		"device":           s.workspace.Device,
+		"run_dir":          s.Dir,
+		"fio_dir":          filepath.Join(runtimeDir, "fio", prep.Pool),
+		"fio_job_bytes":    strconv.FormatInt(prep.BytesPerJob, 10),
+	}
+
 	var loadgen, factor config.Program
 	for _, program := range p.Combinations[sample.Case-1].Programs {
 		if program.Load == config.LoadGenerator {
@@ -162,6 +205,11 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 		defer func() {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
+			if err == nil && sample.InvalidReason == "" {
+				if aliveErr := capture.Alive(); aliveErr != nil {
+					sample.InvalidReason = aliveErr.Error()
+				}
+			}
 			stopErr := capture.Stop(cleanup, syscall.SIGTERM)
 			err = errors.Join(err, stopErr)
 			if err == nil {
@@ -170,15 +218,18 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 					err = linkErr
 					return
 				}
-				c := p.Cases[sample.Case-1]
-				inode, verifyErr := huatuo.Verify(raw, s.workspace.Device, s.workspace.Inodes[:c.Jobs])
-				err = verifyErr
-				if err == nil {
+				if sample.InvalidReason != "" {
+					return
+				}
+				inode, verifyErr := huatuo.Verify(raw, s.workspace.Device, prep.Inodes)
+				if verifyErr != nil {
+					sample.InvalidReason = verifyErr.Error()
+				} else {
 					sample.Evidence = fmt.Sprintf("采集覆盖 fio 窗口，命中设备 %s 的测试文件 inode %d", s.workspace.Device, inode)
 				}
 			}
 		}()
-		ready, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ready, cancel := context.WithDeadline(ctx, prep.Scheduled)
 		defer cancel()
 		tick := time.NewTicker(50 * time.Millisecond)
 		defer tick.Stop()
@@ -191,11 +242,20 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 				return readErr
 			}
 			if strings.Contains("\n"+string(data), "\niotracing: capture ready\n") {
+				prep.TracerReady = time.Now()
+				if prep.TracerReady.After(prep.Scheduled) {
+					sample.InvalidReason = "未在统一启动时间前确认 iotracing 就绪"
+					return nil
+				}
 				break
 			}
 			select {
 			case <-ready.Done():
-				return fmt.Errorf("waiting for iotracing readiness: %w", ready.Err())
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				sample.InvalidReason = "未在统一启动时间前确认 iotracing 就绪"
+				return nil
 			case <-tick.C:
 			}
 		}

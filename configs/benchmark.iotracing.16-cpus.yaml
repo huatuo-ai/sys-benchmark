@@ -4,7 +4,7 @@ environment:
   work_dir: /mnt/benchmark
 benchmarks:
 - name: iotracing
-  rounds: 3
+  rounds: 2
   order: swap_each_round
   warmup: 2s
   duration: 15s
@@ -16,7 +16,8 @@ benchmarks:
     - --name=huatuo-benchmark
     - --ioengine=libaio
     - --direct=1
-    - --directory={runtime_dir}/fio
+    - --directory={fio_dir}
+    - --size={fio_job_bytes}
     - --filename_format=job.$jobnum
     - --allow_file_create=0
     - --cpus_allowed_policy=split

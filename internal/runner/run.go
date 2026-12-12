@@ -147,6 +147,9 @@ func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Sessi
 				return errors.Join(err, saveErr)
 			}
 		}
+		if pair[0].InvalidReason != "" || pair[1].InvalidReason != "" {
+			continue
+		}
 		diffs, err := result.Compare(pair[0], pair[1])
 		if err != nil {
 			return err

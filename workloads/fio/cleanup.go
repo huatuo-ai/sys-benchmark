@@ -60,9 +60,25 @@ func Cleanup(ctx context.Context, m *result.Manifest) error {
 				jobs = max(jobs, c.Jobs)
 			}
 		}
-		for i := range jobs {
-			path := filepath.Join(root, "job."+strconv.Itoa(i))
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		for _, name := range []string{"read", "write"} {
+			dir := filepath.Join(root, name)
+			info, err := os.Lstat(dir)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("invalid fio pool %s", dir)
+			}
+			for i := range jobs {
+				path := filepath.Join(dir, "job."+strconv.Itoa(i))
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			if err := os.Remove(dir); err != nil {
 				return err
 			}
 		}

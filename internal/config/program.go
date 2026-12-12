@@ -301,7 +301,7 @@ func Render(value string, variables map[string]string) (string, error) {
 
 func ValidateVariables(programs []Program) error {
 	known := map[string]bool{}
-	for _, key := range []string{"run_id", "round", "huatuo_dir", "runtime_dir", "raw_dir", "program_cpus", "warmup_seconds", "duration_seconds", "phase_seconds", "capture_seconds", "device", "workload_pid", "redis_host", "redis_port", "redis_prefix", "run_dir", "benchmark_bin", "server_host", "config_dir", "job_id"} {
+	for _, key := range []string{"run_id", "round", "huatuo_dir", "runtime_dir", "fio_dir", "fio_job_bytes", "raw_dir", "program_cpus", "warmup_seconds", "duration_seconds", "phase_seconds", "capture_seconds", "device", "workload_pid", "redis_host", "redis_port", "redis_prefix", "run_dir", "benchmark_bin", "server_host", "config_dir", "job_id"} {
 		known[key] = true
 	}
 	for _, p := range programs {

@@ -47,7 +47,7 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 	if m.Plan.StorageMode != "" && m.Plan.StorageMode != config.StorageHostFile {
 		fmt.Fprintf(b, "\n- 存储模式　%s", cell(string(m.Plan.StorageMode)))
 	}
-	for _, key := range []string{"CPU 分配顺序", "cpu", "device", "测试文件", "背景容器数", "Redis 地址", "抓取间隔"} {
+	for _, key := range []string{"CPU 分配顺序", "cpu", "device", "测试文件", "启动时序", "背景容器数", "Redis 地址", "抓取间隔"} {
 		if value := m.Resources[key]; value != "" {
 			label := key
 			switch key {
@@ -139,7 +139,7 @@ func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
 				switch {
 				case m.Plan.Name == "iotracing" && filepath.Base(argv[0]) == "iotracing":
 					backgroundPID = "tracer_pid"
-					line += " &\ntracer_pid=$!\n# 执行器等待 iotracing: capture ready 后启动 fio"
+					line += " &\ntracer_pid=$!\n# 执行器确认 iotracing 就绪后，在统一时间启动 fio"
 				case m.Plan.Name == "metrics.scrape" && filepath.Base(argv[0]) == "huatuo-bamai":
 					backgroundPID = "bamai_pid"
 					line += " &\nbamai_pid=$!\n# 执行器等待 /readyz 就绪后运行负载"

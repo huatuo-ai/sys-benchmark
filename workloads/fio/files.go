@@ -17,39 +17,71 @@ package fio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
+
+	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
-const jobFileSize = 64 << 20
+const (
+	jobFileSize     = 32 << 20
+	launchInterval  = 3 * time.Second
+	launchTolerance = 250 * time.Millisecond
+)
 
-// Each job gets its own prewritten file. Resetting write workloads happens
-// before tracing or timed measurement in both groups.
-func prepareFiles(ctx context.Context, dir string, inodes []uint64) error {
+type filePool struct {
+	directory string
+	inodes    []uint64
+}
+
+// At creation, each file is exclusive. Subsequent writes start at offset zero
+// on the same open inode, without truncating or reallocating the file.
+func (p *filePool) overwrite(ctx context.Context, prep *result.FioPreparation, create bool) error {
 	zero, err := os.Open("/dev/zero")
 	if err != nil {
 		return err
 	}
 	defer zero.Close()
 
-	for job := range inodes {
-		if err = ctx.Err(); err != nil {
+	flags := os.O_WRONLY | syscall.O_NOFOLLOW
+	if create {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	for job := range prep.Inodes {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		f, err := os.OpenFile(filepath.Join(dir, "job."+strconv.Itoa(job)), os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
+		path := filepath.Join(p.directory, "job."+strconv.Itoa(job))
+		f, err := os.OpenFile(path, flags, 0600)
 		if err != nil {
 			return err
 		}
-		_, writeErr := io.CopyN(f, zero, jobFileSize)
-		var stat syscall.Stat_t
-		if err = errors.Join(writeErr, f.Sync(), syscall.Fstat(int(f.Fd()), &stat), f.Close()); err != nil {
-			return err
+		var st syscall.Stat_t
+		if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+			return errors.Join(err, f.Close())
+		}
+		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || (!create && (st.Ino != p.inodes[job] || st.Size != jobFileSize)) {
+			return errors.Join(fmt.Errorf("unexpected fio file identity or size: %s", path), f.Close())
 		}
 
-		inodes[job] = stat.Ino
+		n, err := io.CopyN(f, zero, jobFileSize)
+		prep.BytesWritten += n
+		if err == nil {
+			err = f.Sync()
+		}
+		if job == len(prep.Inodes)-1 && err == nil {
+			prep.Finished = time.Now()
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return fmt.Errorf("prepare %s: %w", path, err)
+		}
+
+		prep.Inodes[job] = st.Ino
 	}
 
 	return nil
