@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/chart/yaxis"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 )
 
@@ -96,6 +97,21 @@ type metric struct {
 	label       string
 	unit        string
 	direction   string
+}
+
+func (m metric) axisPolicy() yaxis.Policy {
+	resolution := 0.01
+	switch m.unit {
+	case "IOPS":
+		resolution = 1
+	case "ms", "cores":
+		resolution = 0.001
+	}
+	return yaxis.Policy{
+		Resolution:  resolution,
+		NonNegative: true,
+		AllowLog:    m.selector == "p99",
+	}
 }
 
 type chartRules struct {

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/chart/yaxis"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
@@ -124,8 +125,7 @@ func TestMatrixLatency(t *testing.T) {
 		t.Fatalf("expected two separate figures, got %d", len(separate))
 	}
 	for i := range separate {
-		if !reflect.DeepEqual(separate[i].panels[0], page.panels[i]) || !reflect.DeepEqual(separate[i].xTicks, page.xTicks) ||
-			separate[i].yMin != page.yMin || separate[i].yMax != page.yMax {
+		if !reflect.DeepEqual(separate[i].panels[0], page.panels[i]) || !reflect.DeepEqual(separate[i].xTicks, page.xTicks) {
 			t.Fatalf("layout changed panel %d or its scale", i)
 		}
 	}
@@ -245,10 +245,13 @@ func TestChartFiltersAndAxes(t *testing.T) {
 			Filter:  map[string]string{"block_size": "4k"},
 		}
 		charts, _ := chartsFor(t, plan, differences, spec)
-		if len(charts) != 1 || len(charts[0].panels) != 2 || charts[0].yMax <= charts[0].yMin || spec.Filter["block_size"] != "4k" {
+		if len(charts) != 1 || len(charts[0].panels) != 2 || spec.Filter["block_size"] != "4k" {
 			t.Fatalf("filter, all-zero scale or panel count for %s: %+v", axis, charts)
 		}
 		for _, panel := range charts[0].panels {
+			if panel.scale.Ticks[yaxis.Intervals].Value <= panel.scale.Ticks[0].Value {
+				t.Fatalf("degenerate all-zero scale: %+v", panel.scale)
+			}
 			for _, point := range panel.points {
 				if point.validPairCount != 1 || point.caseNumber > 4 {
 					t.Fatalf("unexpected case after filtering %s: %+v", axis, point)
@@ -327,7 +330,8 @@ func TestWorkloadRows(t *testing.T) {
 	if len(pages) != 1 || len(pages[0].panels) != 5 {
 		t.Fatalf("expected five workload rows, got %+v", pages)
 	}
-	if pages[0].yMax != 5 || pages[0].panels[4].points[0].caseNumber != 9 {
+	last := pages[0].panels[4]
+	if last.scale.Ticks[yaxis.Intervals].Value != 8 || last.points[0].caseNumber != 9 {
 		t.Fatalf("incorrect scale or case order: %+v", pages)
 	}
 }

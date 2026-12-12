@@ -17,10 +17,10 @@ package impact
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/chart/yaxis"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 )
 
@@ -41,27 +41,19 @@ type chartPanel struct {
 	key    string
 	title  string
 	points []pairedPoint
-}
-
-// Logarithmic ticks are powers of ten in the metric's original unit.
-type logScale struct {
-	minExponent int
-	maxExponent int
+	scale  yaxis.Scale
 }
 
 type chart struct {
-	pointsOnly     bool
-	title          string
-	xLabel         string
-	yLabel         string
-	unit           string
-	baselineLabel  string
-	candidateLabel string
-	xTicks         []axisTick
-	yMin           float64
-	yMax           float64
-	logScale       *logScale
-	panels         []chartPanel
+	observationScale *yaxis.Scale
+	title            string
+	xLabel           string
+	yLabel           string
+	unit             string
+	baselineLabel    string
+	candidateLabel   string
+	xTicks           []axisTick
+	panels           []chartPanel
 }
 
 type panelGroup struct {
@@ -113,7 +105,6 @@ func addRoundPoints(group *panelGroup, ticks map[uint64]string, pairs *metricPai
 	ticks[uint64(rounds)] = strconv.Itoa(rounds)
 }
 
-// Each metric has its own scale, shared by all its workload panels.
 func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, selector string) (*chart, []string, error) {
 	round := spec.XAxis == "round"
 	xLabel := "Round"
@@ -128,7 +119,7 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 	ticks := make(map[uint64]string)
 	observedTicks := make(map[uint64]bool)
 	var notes []string
-	var metricLabel, yLabel, unit string
+	var selected metric
 	for i := range data.cases {
 		row := &data.cases[i]
 		if !matchesFilter(row, spec.Filter) {
@@ -139,7 +130,7 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 			if m.selector != selector || !m.appliesTo(row) {
 				continue
 			}
-			metricLabel, yLabel, unit = m.label, metricAxis(m), m.unit
+			selected = m
 			pairs := row.byArchiveMetric[m.archiveName]
 			key, title := panelIdentity(row, rules.dimensions, spec.XAxis, m)
 			if round {
@@ -201,8 +192,9 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 	}
 
 	var panels []chartPanel
-	var yMin, yMax float64
-	measuredMin := math.Inf(1)
+	var measured []float64
+	policy := selected.axisPolicy()
+	yLabel := metricAxis(selected)
 	values := slices.Sorted(maps.Keys(ticks))
 	var maxTicks int
 	for _, group := range groups {
@@ -236,10 +228,16 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 			}
 			panel.points[i] = point
 			if point.validPairCount > 0 {
-				measuredMin = min(measuredMin, point.baseline, point.candidate)
+				measured = append(measured, point.baseline, point.candidate)
 			}
-			yMin = min(yMin, point.baseline, point.candidate)
-			yMax = max(yMax, point.baseline, point.candidate)
+		}
+		if !pointsOnly {
+			scale, err := yaxis.Build(measured, policy)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s / %s: %w", group.title, yLabel, err)
+			}
+			panel.scale = scale
+			measured = measured[:0]
 		}
 		panels = append(panels, panel)
 	}
@@ -250,28 +248,22 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 		}
 		return nil, notes, nil
 	}
-	if yMax == yMin {
-		yMax = 1
-	}
-
 	c := chart{
-		pointsOnly:     pointsOnly,
-		title:          metricLabel,
+		title:          selected.label,
 		xLabel:         xLabel,
 		yLabel:         yLabel,
-		unit:           unit,
+		unit:           selected.unit,
 		baselineLabel:  rules.baselineLabel,
 		candidateLabel: rules.candidateLabel,
-		yMin:           yMin,
-		yMax:           yMax,
 		panels:         panels,
 	}
-	if selector == "p99" && measuredMin > 0 && measuredMin <= yMax/10 {
-		// Leave room for the markers even when a measurement is an exact decade.
-		c.logScale = &logScale{
-			minExponent: int(math.Floor(math.Log10(measuredMin) - 0.25)),
-			maxExponent: int(math.Ceil(math.Log10(yMax) + 0.25)),
+	if pointsOnly {
+		// All workloads in the observation row share a single plotting area.
+		scale, err := yaxis.Build(measured, policy)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s / %s observations: %w", xLabel, yLabel, err)
 		}
+		c.observationScale = &scale
 	}
 	for i, n := range values {
 		position := uint64(i)

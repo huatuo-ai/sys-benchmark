@@ -22,8 +22,9 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
+
+	"github.com/huatuo-ai/sys-benchmark/internal/chart/yaxis"
 )
 
 const (
@@ -53,59 +54,26 @@ func svgLabel(b *bytes.Buffer, x, y float64, anchor string, size int, value stri
 		x, y, anchor, size, xmlText(value))
 }
 
-func (s *logScale) fraction(exponent float64) float64 {
-	return (exponent - float64(s.minExponent)) / float64(s.maxExponent-s.minExponent)
-}
-
-func (c *chart) yFraction(value float64) float64 {
-	if c.logScale != nil {
-		return c.logScale.fraction(math.Log10(value))
+func drawAxes(b *bytes.Buffer, c *chart, scale *yaxis.Scale, left, top, width float64) {
+	label := c.yLabel
+	switch {
+	case scale.Logarithmic:
+		label += " · Log scale"
+	case scale.AllZero:
+		label += " · All values zero"
 	}
-	return (value - c.yMin) / (c.yMax - c.yMin)
-}
-
-func (c *chart) yAxisLabel() string {
-	if c.logScale != nil {
-		return c.yLabel + " · Log scale"
-	}
-	return c.yLabel
-}
-
-func drawAxes(b *bytes.Buffer, c *chart, left, top, width float64) {
-	svgLabel(b, left+width/2, top-14, "middle", 14, c.yAxisLabel())
-	gridLine := func(fraction float64, label string) {
-		y := top + plotHeight*(1-fraction)
+	svgLabel(b, left+width/2, top-14, "middle", 14, label)
+	for _, tick := range scale.Ticks {
+		y := top + plotHeight*(1-scale.Fraction(tick.Value))
 		fmt.Fprintf(b, "<path d=\"M%.2f %.2f h%.2f\" stroke=\"#d7e0e5\"/>\n", left, y, width)
-		svgLabel(b, left-7, y+4, "end", 11, label)
-	}
-	if s := c.logScale; s != nil {
-		span := s.maxExponent - s.minExponent
-		intervals := min(span, 6)
-		for i := 0; i <= intervals; i++ {
-			exponent := s.minExponent + i*span/intervals
-			label := "1e" + strconv.Itoa(exponent)
-			if exponent >= -4 && exponent <= 5 {
-				label = strconv.FormatFloat(math.Pow10(exponent), 'f', -1, 64)
-			}
-			gridLine(s.fraction(float64(exponent)), label)
-		}
-	} else {
-		for i := range 5 {
-			fraction := float64(i) / 4
-			value := c.yMin*(1-fraction) + c.yMax*fraction
-			label := strconv.FormatFloat(value, 'g', 4, 64)
-			if math.Abs(value) >= 1000 && math.Abs(value) < 1e7 {
-				label = strconv.FormatFloat(value, 'f', 0, 64)
-			}
-			gridLine(fraction, label)
-		}
+		svgLabel(b, left-7, y+4, "end", 11, tick.Label)
 	}
 	svgLabel(b, left+width/2, top+plotHeight+40, "middle", 12, c.xLabel)
 }
 
-func drawPair(b *bytes.Buffer, c *chart, p pairedPoint, tick, workload string, x, top float64) (float64, float64) {
-	yBase := top + plotHeight*(1-c.yFraction(p.baseline))
-	yCandidate := top + plotHeight*(1-c.yFraction(p.candidate))
+func drawPair(b *bytes.Buffer, c *chart, scale *yaxis.Scale, p pairedPoint, tick, workload string, x, top float64) (float64, float64) {
+	yBase := top + plotHeight*(1-scale.Fraction(p.baseline))
+	yCandidate := top + plotHeight*(1-scale.Fraction(p.candidate))
 	description := fmt.Sprintf("Case %d · %s · %s %s · %d paired rounds", p.caseNumber, workload, c.xLabel, tick, p.validPairCount)
 	fmt.Fprintf(b, "<circle cx=\"%.2f\" cy=\"%.2f\" r=\"4.4\" fill=\"white\" stroke=\"%s\" stroke-width=\"2\"><title>%s</title></circle>\n",
 		x, yBase, baselineColor, xmlText(fmt.Sprintf("%s · %s %g %s", description, c.baselineLabel, p.baseline, c.unit)))
@@ -115,6 +83,7 @@ func drawPair(b *bytes.Buffer, c *chart, p pairedPoint, tick, workload string, x
 }
 
 func drawSeries(b *bytes.Buffer, c *chart, panel *chartPanel, left, top, width float64) {
+	drawAxes(b, c, &panel.scale, left, top, width)
 	first, last := c.xTicks[0].position, c.xTicks[len(c.xTicks)-1].position
 	var baselinePath, candidatePath strings.Builder
 	command := "M"
@@ -142,7 +111,7 @@ func drawSeries(b *bytes.Buffer, c *chart, panel *chartPanel, left, top, width f
 			continue
 		}
 
-		yBase, yCandidate := drawPair(b, c, p, tick.label, panel.title, x, top)
+		yBase, yCandidate := drawPair(b, c, &panel.scale, p, tick.label, panel.title, x, top)
 		fmt.Fprintf(&baselinePath, "%s%.2f %.2f ", command, x, yBase)
 		fmt.Fprintf(&candidatePath, "%s%.2f %.2f ", command, x, yCandidate)
 		command = "L"
@@ -154,6 +123,7 @@ func drawSeries(b *bytes.Buffer, c *chart, panel *chartPanel, left, top, width f
 // Place individual workloads inside their measured tick. The lateral offset
 // separates overlapping pairs and does not represent another parameter value.
 func drawObservations(b *bytes.Buffer, c *chart, left, top, width float64) {
+	drawAxes(b, c, c.observationScale, left, top, width)
 	binWidth := width / float64(len(c.xTicks))
 	for i, tick := range c.xTicks {
 		binLeft := left + float64(i)*binWidth
@@ -171,7 +141,7 @@ func drawObservations(b *bytes.Buffer, c *chart, left, top, width float64) {
 		for j, panel := range workloads {
 			offset := (float64(j)+0.5)/float64(len(workloads)) - 0.5
 			x := binLeft + binWidth*(0.5+0.85*offset)
-			drawPair(b, c, panel.points[i], tick.label, panel.title, x, top)
+			drawPair(b, c, c.observationScale, panel.points[i], tick.label, panel.title, x, top)
 		}
 	}
 }
@@ -189,7 +159,7 @@ func workloadRows(columns chartView) []workloadRow {
 	rowIndex := make(map[string]int)
 	hasObservations := false
 	for col := range columns {
-		if columns[col].pointsOnly {
+		if columns[col].observationScale != nil {
 			hasObservations = true
 			continue
 		}
@@ -218,10 +188,7 @@ func workloadRows(columns chartView) []workloadRow {
 
 func writeSVG(w io.Writer, title, legendNote string, figure chartFigure) error {
 	const sectionHeight, rowHeight = 48, 258
-	headerHeight := 92
-	if legendNote != "" {
-		headerHeight += 18
-	}
+	const headerHeight = 110
 	sections := make([][]workloadRow, len(figure))
 	columnCount, height := 0, headerHeight
 	for i, view := range figure {
@@ -241,9 +208,8 @@ func writeSVG(w io.Writer, title, legendNote string, figure chartFigure) error {
 	fmt.Fprintf(&b, "<path d=\"M%.2f 62 h32\" stroke=\"%s\" stroke-width=\"2\" stroke-dasharray=\"5 4\"/><rect x=\"%.2f\" y=\"59.5\" width=\"5\" height=\"5\" fill=\"%s\"/>\n", center+18, candidateColor, center+31.5, candidateColor)
 	svgLabel(&b, center-135, 67, "start", 14, figure[0][0].baselineLabel)
 	svgLabel(&b, center+58, 67, "start", 14, figure[0][0].candidateLabel)
-	if legendNote != "" {
-		svgLabel(&b, center, 90, "middle", 12, legendNote)
-	}
+	legendNote = strings.TrimSpace(legendNote + " Y-axis ranges are set per panel and shared by both groups.")
+	svgLabel(&b, center, 90, "middle", 12, legendNote)
 
 	y := float64(headerHeight)
 	for i, view := range figure {
@@ -262,15 +228,13 @@ func writeSVG(w io.Writer, title, legendNote string, figure chartFigure) error {
 				c := &view[col]
 				left, top, plotWidth := float64(col)*cellWidth+65, y+63, cellWidth-95
 				switch {
-				case row.observations && c.pointsOnly:
-					drawAxes(&b, c, left, top, plotWidth)
+				case row.observations && c.observationScale != nil:
 					drawObservations(&b, c, left, top, plotWidth)
 				case !row.observations && row.panels[col] != nil:
-					drawAxes(&b, c, left, top, plotWidth)
 					drawSeries(&b, c, row.panels[col], left, top, plotWidth)
 				default:
-					svgLabel(&b, left+plotWidth/2, top-14, "middle", 14, c.yAxisLabel())
-					svgLabel(&b, left+plotWidth/2, top+plotHeight/2, "middle", 13, "—")
+					svgLabel(&b, left+plotWidth/2, top-14, "middle", 14, c.yLabel)
+					svgLabel(&b, left+plotWidth/2, top+plotHeight/2, "middle", 13, "No paired data")
 				}
 			}
 			y += rowHeight
