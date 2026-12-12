@@ -198,7 +198,7 @@ benchmarks:
     - --output=json
     - --max-process=4096
     - --max-files-per-process=4096
-- name: cpu.profiler
+- name: cpu.profiler.redis
   programs:
   - name: redis
     load: server

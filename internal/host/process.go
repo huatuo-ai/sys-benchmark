@@ -186,39 +186,14 @@ func CPUSet(requested string) (string, error) {
 
 type Observation struct {
 	At        time.Time            `json:"at"`
-	HostCPU   uint64               `json:"host_cpu_ticks"`
-	Switches  uint64               `json:"context_switches"`
 	Processes map[string][]Process `json:"processes"`
 }
 
+// Observe validates fixed process identities and samples only the requested trees.
 func Observe(processes map[string][]Process, trees map[string]Process) (Observation, error) {
-	sample := Observation{At: time.Now(), Processes: make(map[string][]Process)}
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return sample, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		if fields[0] == "cpu" {
-			for _, index := range []int{1, 2, 3, 6, 7, 8} {
-				if index < len(fields) {
-					n, e := strconv.ParseUint(fields[index], 10, 64)
-					if e != nil {
-						return sample, e
-					}
-					sample.HostCPU += n
-				}
-			}
-		}
-		if fields[0] == "ctxt" {
-			sample.Switches, err = strconv.ParseUint(fields[1], 10, 64)
-			if err != nil {
-				return sample, err
-			}
-		}
+	sample := Observation{
+		At:        time.Now(),
+		Processes: make(map[string][]Process),
 	}
 	for name, identities := range processes {
 		for _, identity := range identities {
@@ -229,7 +204,6 @@ func Observe(processes map[string][]Process, trees map[string]Process) (Observat
 			if p.BootID != identity.BootID || p.StartTicks != identity.StartTicks {
 				return sample, fmt.Errorf("program %s process %d changed identity", name, p.PID)
 			}
-			sample.Processes[name] = append(sample.Processes[name], p)
 		}
 	}
 	for name, root := range trees {
@@ -246,4 +220,28 @@ func Observe(processes map[string][]Process, trees map[string]Process) (Observat
 		sample.Processes[name] = []Process{total}
 	}
 	return sample, nil
+}
+
+// ProcessNames enumerates current process comm names without assigning policy.
+func ProcessNames() (map[int]string, error) {
+	files, err := filepath.Glob("/proc/[0-9]*/comm")
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[int]string)
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(file)))
+		if err != nil {
+			return nil, err
+		}
+		names[pid] = strings.TrimSpace(string(data))
+	}
+	return names, nil
 }

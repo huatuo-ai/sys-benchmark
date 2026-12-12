@@ -26,15 +26,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/cpu"
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/metrics"
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/storage"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 	"github.com/huatuo-ai/sys-benchmark/internal/runner"
-	"github.com/huatuo-ai/sys-benchmark/workloads/fio"
-	"github.com/huatuo-ai/sys-benchmark/workloads/redis"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool"
 )
 
 const usage = `sys-benchmark run <benchmark> [--config <file>] [--charts <file>]
@@ -42,9 +38,7 @@ sys-benchmark status [<run-id>]
 sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]
 sys-benchmark load <elasticsearch|etcd|flink|ray|nats> --help
 
-benchmark: iotracing, metrics.scrape, cpu.scheduler, cpu.profiler,
-cpu.profiler.elasticsearch, cpu.profiler.etcd, cpu.profiler.flink,
-cpu.profiler.ray, cpu.profiler.nats
+benchmark: 配置文件 benchmarks 中的实验名称
 
 --config 默认读取当前目录 bench.yaml。run 在后台执行，status 查询进度或离线输出报告。`
 
@@ -52,40 +46,13 @@ func run(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "load" {
 		return load(ctx, args[1:])
 	}
-	scenarios := map[string]runner.Scenario{
-		"metrics.scrape": {
-			Defaults:  metrics.Defaults(),
-			Cleanup:   redis.Cleanup,
-			Baseline:  "运行相同 bamai 与 Redis 负载，无主动抓取",
-			Candidate: "正式窗口定频抓取 bamai /metrics",
-			Validate:  metrics.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &metrics.Session{Recorder: r} },
-		},
-		"iotracing": {
-			Defaults:  storage.Defaults(),
-			Baseline:  "只运行 fio，轮号作为随机种子",
-			Candidate: "独立 iotracing 就绪后运行相同 fio 负载",
-			Validate:  storage.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &storage.Session{Recorder: r} },
-			Cleanup:   fio.Cleanup,
-		},
-	}
-	for _, plan := range cpu.Plans() {
-		scenarios[plan.Name] = runner.Scenario{
-			Defaults:  plan,
-			Baseline:  "相同业务与压测，无 factor",
-			Candidate: "所有已配置 factor 就绪后执行相同负载",
-			Validate:  cpu.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &cpu.Session{Recorder: r} },
-		}
-	}
 
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Println(usage)
 		return nil
 	}
 	if args[0] == "_worker" && len(args) == 2 {
-		return runner.Worker(ctx, args[1], scenarios)
+		return runner.Worker(ctx, args[1])
 	}
 	if args[0] != "run" && args[0] != "status" {
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
@@ -102,27 +69,20 @@ func run(ctx context.Context, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: sys-benchmark run <benchmark>")
 		}
-		scenario, ok := scenarios[args[1]]
-		if !ok {
-			return fmt.Errorf("unknown scenario %q", args[1])
-		}
-		plan, err := cfg.Resolve(scenario.Defaults)
+		plan, err := runner.Resolve(cfg, args[1])
 		if err != nil {
-			return err
-		}
-		if err = scenario.Validate(plan); err != nil {
 			return err
 		}
 		_, requested, err := chartOptions(args[2:], false)
 		if err != nil {
 			return err
 		}
-		snapshot, err := impact.ResolveCharts(&plan, requested)
+		snapshot, err := document.ResolveCharts(&plan, requested, tool.Describe(plan))
 		if err != nil {
 			return err
 		}
 
-		dir, err := runner.Start(ctx, plan, scenarios, snapshot)
+		dir, err := runner.Start(ctx, plan, snapshot)
 		if err != nil {
 			return err
 		}
@@ -159,10 +119,14 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if output != "" {
-			return impact.Save(archiveDir, output, requested)
+		archive, err := measurement.Open(archiveDir)
+		if err != nil {
+			return err
 		}
-		return impact.Render(archiveDir, os.Stdout)
+		if output != "" {
+			return document.Export(archive, output, requested)
+		}
+		return document.Write(os.Stdout, archive)
 	}
 	dir, s, err := runner.FindInRoots(roots, id)
 	if err != nil {

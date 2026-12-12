@@ -1,0 +1,78 @@
+# Scheduler observation sweep on Redis for a 16-CPU host.
+# Same Redis/loadgen settings as benchmark.cpu.16-cpus.yaml.
+# Example logical CPU IDs: Redis 2, memtier 8, scheduler-observer 14-15.
+# Remap cpus for the host's allowed CPUs, NUMA nodes and SMT siblings.
+# Keep different roles on different physical cores.
+# 4 combinations, 24 baseline/candidate measurements in total.
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+defaults:
+  rounds: 3
+  order: swap_each_round
+  warmup: 2s
+  duration: 15s
+benchmarks:
+- name: cpu.scheduler
+  programs:
+  - name: redis
+    cpus: '2'
+    load: server
+    tool: docker
+    image: redis:7.2.5
+    command: redis-server
+    args:
+    # In-memory GET benchmark: no persistence, eviction or threaded I/O.
+    - '--save ""'
+    - --appendonly no
+    - --maxmemory 0
+    - --maxmemory-policy noeviction
+    - --io-threads 1
+    - --io-threads-do-reads no
+    # Disable optional background work and server-side observation.
+    - --activedefrag no
+    - --jemalloc-bg-thread no
+    - --slowlog-log-slower-than -1
+    - --latency-monitor-threshold 0
+    - --latency-tracking no
+    - '--notify-keyspace-events ""'
+    # Keep required housekeeping at a fixed rate.
+    - --hz 10
+    - --dynamic-hz no
+  - name: memtier
+    cpus: '8'
+    load: loadgen
+    tool: docker
+    image: redislabs/memtier_benchmark:2.6.2
+    args:
+    - --server={redis_host}
+    - --port=6379
+    - --key-prefix={redis_prefix}
+    - --key-minimum=1
+    - --key-maximum=10000
+    - --threads=1
+    - --clients=100
+    - --ratio=0:1
+    - --key-pattern=R:R
+    - --data-size=64
+    - --pipeline=1
+    - --test-time={phase_seconds}
+    - --print-percentiles=99
+    - --json-out-file=/results/memtier.json
+  - name: scheduler-observer
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    args:
+    - --config-dir={runtime_dir}
+    - --bpf-dir={huatuo_dir}/bpf
+    - --tools-bin-dir={huatuo_dir}/bin
+    - --region=benchmark
+    - --disable-storage
+    - --disable-kubelet
+    matrix:
+      --config:
+      - '{runtime_dir}/scheduler-sched-tick.conf'
+      - '{runtime_dir}/scheduler-runqlat.conf'
+      - '{runtime_dir}/scheduler-sched-blame.conf'
+      - '{runtime_dir}/scheduler-combined.conf'

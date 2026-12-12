@@ -29,14 +29,15 @@ import (
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool"
 	"gopkg.in/yaml.v3"
 )
 
 // This host-wide lock is independent of both the caller's cwd and results_dir.
 const lockPath = "/tmp/huatuo-benchmark.lock"
 
-func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario, snapshot config.ChartConfigSnapshot) (string, error) {
+func Start(ctx context.Context, plan config.Plan, snapshot config.ChartConfigSnapshot) (string, error) {
 	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return "", err
@@ -57,7 +58,7 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	if err != nil {
 		return "", err
 	}
-	if err = recoverRun(ctx, string(previous), scenarios); err != nil {
+	if err = recoverRun(ctx, string(previous)); err != nil {
 		return "", err
 	}
 	if len(previous) == 0 {
@@ -76,14 +77,14 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 			if st.State != "interrupted" || st.Cleanup == "已恢复清理" {
 				continue
 			}
-			var m result.Manifest
-			if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+			var m measurement.Manifest
+			if err = measurement.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
 				return "", err
 			}
 			if m.Plan.Environment.ResultsDir != plan.Environment.ResultsDir || m.Plan.Environment.WorkDir != plan.Environment.WorkDir {
 				continue
 			}
-			if err = recoverRun(ctx, dir, scenarios); err != nil {
+			if err = recoverRun(ctx, dir); err != nil {
 				return "", err
 			}
 		}
@@ -103,16 +104,35 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	if err = os.Mkdir(filepath.Join(dir, "raw"), 0700); err != nil {
 		return "", err
 	}
-	m := result.Manifest{
-		Schema:    result.SchemaVersion,
-		ID:        id,
-		Directory: dir,
-		Plan:      plan,
-		Started:   time.Now(),
-		Baseline:  scenarios[plan.Name].Baseline,
-		Candidate: scenarios[plan.Name].Candidate,
+	err = validatePlan(plan)
+	if err != nil {
+		return "", err
 	}
-	if err = result.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
+	description := tool.Describe(plan)
+	if err := description.Validate(); err != nil {
+		return "", err
+	}
+	baseline, candidate := "运行相同业务与压测程序，不启动 factor", "所有配置的 factor 就绪后运行相同负载"
+	switch plan.Method {
+	case config.MethodFio:
+		baseline = "只运行 fio，使用轮号作为随机种子"
+		candidate = "独立 iotracing 就绪后运行相同 fio 负载，包含相同 ramp_time"
+	case config.MethodScrape:
+		baseline = "运行相同 bamai 与 Redis 负载，无主动抓取"
+		candidate = "在正式窗口按配置间隔抓取 bamai /metrics"
+	}
+
+	m := measurement.Manifest{
+		Description: &description,
+		Schema:      measurement.SchemaVersion,
+		ID:          id,
+		Directory:   dir,
+		Plan:        plan,
+		Started:     time.Now(),
+		Baseline:    baseline,
+		Candidate:   candidate,
+	}
+	if err = measurement.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
 		return "", err
 	}
 	b, err := plan.MarshalConfig()
@@ -172,7 +192,7 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	return dir, child.Process.Release()
 }
 
-func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) error {
+func Worker(ctx context.Context, dir string) error {
 	lock := os.NewFile(3, "lock")
 	ready := os.NewFile(4, "ready")
 	if lock == nil || ready == nil {
@@ -193,8 +213,8 @@ func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) erro
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("worker does not hold host lock: %w", err)
 	}
-	var m result.Manifest
-	if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+	var m measurement.Manifest
+	if err = measurement.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
 		return err
 	}
 	if filepath.Join(m.Plan.Environment.ResultsDir, m.ID) != dir || strings.ContainsRune(dir, '\n') {
@@ -217,7 +237,7 @@ func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) erro
 		BootID:     boot,
 		StartTicks: ticks,
 	}
-	if err = result.Save(filepath.Join(dir, "status.json"), &s); err != nil {
+	if err = measurement.Save(filepath.Join(dir, "status.json"), &s); err != nil {
 		return err
 	}
 	if err = lock.Truncate(0); err != nil {
@@ -230,11 +250,12 @@ func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) erro
 		return err
 	}
 	ready.Close()
-	scenario, ok := scenarios[m.Plan.Name]
-	if !ok {
-		return fmt.Errorf("unknown worker scenario %q", m.Plan.Name)
+	err = validatePlan(m.Plan)
+	if err != nil {
+		return err
 	}
-	err = execute(ctx, dir, &m, &s, scenario)
+
+	err = execute(ctx, dir, &m, &s)
 	if s.Cleanup == "已清理" {
 		err = errors.Join(err, lock.Truncate(0))
 	}

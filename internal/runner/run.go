@@ -21,30 +21,29 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/command"
-	"github.com/huatuo-ai/sys-benchmark/internal/container"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/execution"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
-func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, scenario Scenario) error {
-	summary := result.Summary{
-		Schema: result.SchemaVersion,
+func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status) error {
+	summary := measurement.Summary{
+		Schema: measurement.SchemaVersion,
 		ID:     m.ID,
 	}
 	update := func(phase string) error {
 		s.Phase = phase
 		s.Updated = time.Now()
-		return result.Save(filepath.Join(dir, "status.json"), s)
+		return measurement.Save(filepath.Join(dir, "status.json"), s)
 	}
 	m.Hardware, m.Software = host.Inventory(ctx, m.Plan.Environment.WorkDir)
 	m.Resources = map[string]string{}
-	rec := &result.Recorder{
+	rec := &measurement.Archive{
 		Dir:      dir,
 		Manifest: m,
 	}
-	session := scenario.Open(rec)
+	session := &session{Archive: rec}
 	work := func() error {
 		if err := update("环境预检"); err != nil {
 			return err
@@ -77,10 +76,8 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	rec.Case = s.Case
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cleanupCancel()
-	cleanErr := errors.Join(command.Cleanup(cleanupCtx, rec), container.Cleanup(cleanupCtx, rec))
-	if scenario.Cleanup != nil {
-		cleanErr = errors.Join(cleanErr, scenario.Cleanup(cleanupCtx, m))
-	}
+	cleanErr := errors.Join(execution.Cleanup(cleanupCtx, rec), execution.CleanupContainers(cleanupCtx, rec))
+	cleanErr = errors.Join(cleanErr, cleanupData(cleanupCtx, m))
 	s.Cleanup = "已清理"
 	if cleanErr != nil {
 		s.Cleanup = cleanErr.Error()
@@ -90,9 +87,14 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	if err != nil {
 		summary.Error = err.Error()
 	}
-	writeErr := errors.Join(result.Save(filepath.Join(dir, "manifest.json"), m), result.Save(filepath.Join(dir, "result.json"), &summary))
+	writeErr := errors.Join(measurement.Save(filepath.Join(dir, "manifest.json"), m), measurement.Save(filepath.Join(dir, "result.json"), &summary))
 	if writeErr == nil {
-		writeErr = impact.Save(dir, dir, nil)
+		archive, openErr := measurement.Open(dir)
+		if openErr != nil {
+			writeErr = openErr
+		} else {
+			writeErr = document.Export(archive, dir, nil)
+		}
 	}
 	err = errors.Join(err, writeErr)
 	s.State = "completed"
@@ -108,7 +110,7 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	return errors.Join(err, update(phase))
 }
 
-func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Session, summary *result.Summary, dir string, update func(string) error) error {
+func runRounds(ctx context.Context, m *measurement.Manifest, s *Status, session *session, summary *measurement.Summary, dir string, update func(string) error) error {
 	for index := range m.Plan.Rounds {
 		round := index + 1
 		order := [2]string{"baseline", "candidate"}
@@ -116,7 +118,7 @@ func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Sessi
 			order[0], order[1] = order[1], order[0]
 		}
 		s.Round = round
-		var pair [2]result.Sample
+		var pair [2]measurement.Sample
 		for i, group := range order {
 			s.Group = group
 			if err := ctx.Err(); err != nil {
@@ -125,7 +127,7 @@ func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Sessi
 			if err := update("组别预检"); err != nil {
 				return err
 			}
-			sample := result.Sample{
+			sample := measurement.Sample{
 				Case:    s.Case,
 				Round:   round,
 				Group:   group,
@@ -137,17 +139,39 @@ func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Sessi
 			}
 			err := session.Measure(ctx, &sample, update)
 			sample.Finished = time.Now()
+			if err == nil && m.Description != nil {
+				sample.Metrics, err = m.Description.Normalize(sample.Metrics, false)
+				if err == nil && len(sample.Diagnostics) > 0 {
+					sample.Diagnostics, err = m.Description.Normalize(sample.Diagnostics, true)
+				}
+			}
+			if err == nil && m.Description != nil {
+				for _, definition := range m.Description.Definitions {
+					if definition.Diagnostic || definition.Key.Series != "" && !measurement.SeriesPresent(sample.Metrics, definition.Key.Program, definition.Key.Series) {
+						continue
+					}
+					if _, exists := sample.Metrics[definition.Key.String()]; !exists {
+						sample.Missing = append(sample.Missing, measurement.Absence{
+							Key:    definition.Key,
+							Reason: "工具输出未提供该指标；该指标不参与本轮配对",
+						})
+					}
+				}
+			}
+
 			if err != nil {
 				sample.Error = err.Error()
+				sample.Metrics = nil
+				sample.Diagnostics = nil
 			}
 			pair[i] = sample
 			summary.Samples = append(summary.Samples, sample)
-			saveErr := result.Append(filepath.Join(dir, "samples.jsonl"), sample)
+			saveErr := measurement.Append(filepath.Join(dir, "samples.jsonl"), sample)
 			if err != nil || saveErr != nil {
 				return errors.Join(err, saveErr)
 			}
 		}
-		diffs, err := result.Compare(pair[0], pair[1])
+		diffs, err := measurement.Compare(pair[0], pair[1], m.Description)
 		if err != nil {
 			return err
 		}

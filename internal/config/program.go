@@ -133,14 +133,31 @@ func (m *ParameterMatrix) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func (m ParameterMatrix) MarshalYAML() (any, error) {
-	node := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	node := &yaml.Node{
+		Kind: yaml.SequenceNode,
+		Tag:  "!!seq",
+	}
 	for _, group := range m {
-		mapping := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapping := &yaml.Node{
+			Kind: yaml.MappingNode,
+			Tag:  "!!map",
+		}
 		for _, axis := range group {
-			key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: axis.Option}
-			values := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			key := &yaml.Node{
+				Kind:  yaml.ScalarNode,
+				Tag:   "!!str",
+				Value: axis.Option,
+			}
+			values := &yaml.Node{
+				Kind: yaml.SequenceNode,
+				Tag:  "!!seq",
+			}
 			for _, value := range axis.Values {
-				values.Content = append(values.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+				values.Content = append(values.Content, &yaml.Node{
+					Kind:  yaml.ScalarNode,
+					Tag:   "!!str",
+					Value: value,
+				})
 			}
 			mapping.Content = append(mapping.Content, key, values)
 		}
@@ -202,8 +219,15 @@ func ExpandPrograms(programs []Program) ([]Combination, error) {
 							cp := p
 							cp.Matrix = nil
 							cp.Args = append(slices.Clone(choice.Programs[0].Args), axis.Option+"="+value)
-							dims := append(slices.Clone(choice.Dimensions), Dimension{Program: p.Name, Option: axis.Option, Value: value})
-							next = append(next, Combination{Programs: []Program{cp}, Dimensions: dims})
+							dims := append(slices.Clone(choice.Dimensions), Dimension{
+								Program: p.Name,
+								Option:  axis.Option,
+								Value:   value,
+							})
+							next = append(next, Combination{
+								Programs:   []Program{cp},
+								Dimensions: dims,
+							})
 						}
 					}
 					choices = next
@@ -224,7 +248,10 @@ func ExpandPrograms(programs []Program) ([]Combination, error) {
 				cp := variant.Programs[0]
 				cp.Matrix = nil
 				cp.Args = slices.Clone(cp.Args)
-				entry := Combination{Programs: append(slices.Clone(base.Programs), cp), Dimensions: append(slices.Clone(base.Dimensions), variant.Dimensions...)}
+				entry := Combination{
+					Programs:   append(slices.Clone(base.Programs), cp),
+					Dimensions: append(slices.Clone(base.Dimensions), variant.Dimensions...),
+				}
 				var key strings.Builder
 				for _, prog := range entry.Programs {
 					fmt.Fprintf(&key, "%q:%q;", prog.Name, prog.Args)

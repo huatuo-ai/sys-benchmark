@@ -1,0 +1,337 @@
+# CPU profiling sweep for a 16-CPU host.
+# Timing follows benchmark.iotracing.16-cpus.yaml; CPU roles are isolated here.
+# Example logical CPU IDs: Redis 2, memtier 8; other business servers 2-7,
+# loadgens 8-11, Flink JobManager 12-13, native factors 14-15; 0-1 unassigned.
+# Remap ALL cpus fields for the host's allowed CPUs, NUMA nodes and SMT siblings.
+# Disjoint logical IDs must not place different roles on the same physical core.
+# 6 scenarios, 18 combinations, 108 baseline/candidate measurements in total.
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+defaults:
+  rounds: 3
+  order: swap_each_round
+  warmup: 2s
+  duration: 15s
+benchmarks:
+- name: cpu.profiler.redis
+  programs:
+  - name: redis
+    cpus: '2'
+    load: server
+    tool: docker
+    image: redis:7.2.5
+    command: redis-server
+    args:
+    # In-memory GET benchmark: no persistence, eviction or threaded I/O.
+    - '--save ""'
+    - --appendonly no
+    - --maxmemory 0
+    - --maxmemory-policy noeviction
+    - --io-threads 1
+    - --io-threads-do-reads no
+    # Disable optional background work and server-side observation.
+    - --activedefrag no
+    - --jemalloc-bg-thread no
+    - --slowlog-log-slower-than -1
+    - --latency-monitor-threshold 0
+    - --latency-tracking no
+    - '--notify-keyspace-events ""'
+    # Keep required housekeeping at a fixed rate.
+    - --hz 10
+    - --dynamic-hz no
+  - name: memtier
+    cpus: '8'
+    load: loadgen
+    tool: docker
+    image: redislabs/memtier_benchmark:2.6.2
+    args:
+    - --server={redis_host}
+    - --port=6379
+    - --key-prefix={redis_prefix}
+    - --key-minimum=1
+    - --key-maximum=10000
+    - --threads=1
+    - --clients=100
+    - --ratio=0:1
+    - --key-pattern=R:R
+    - --data-size=64
+    - --pipeline=1
+    - --test-time={phase_seconds}
+    - --print-percentiles=99
+    - --json-out-file=/results/memtier.json
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=c
+    - --pid={workload_pid}
+    - --thread-group
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'
+- name: cpu.profiler.elasticsearch
+  programs:
+  - name: elasticsearch
+    cpus: '2-7'
+    load: server
+    tool: docker
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.5
+    command: bash
+    args:
+    - -ec
+    - export ES_JAVA_OPTS='-Xms512m -Xmx512m'; exec /usr/local/bin/docker-entrypoint.sh
+      elasticsearch -Ediscovery.type=single-node -Expack.security.enabled=false -Enode.store.allow_mmap=false
+  - name: elasticsearch-load
+    cpus: '8-11'
+    load: loadgen
+    tool: '{benchmark_bin}'
+    args:
+    - load
+    - elasticsearch
+    - --url=http://{server_host}:9200
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+    - --keys=10000
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=java
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/async-profiler
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.etcd
+  programs:
+  - name: etcd
+    cpus: '2-7'
+    load: server
+    tool: docker
+    image: registry.k8s.io/etcd:3.5.24-0
+    command: /usr/local/bin/etcd
+    args:
+    - --name=benchmark
+    - --data-dir=/tmp/benchmark-etcd
+    - --listen-client-urls=http://0.0.0.0:2379
+    - --advertise-client-urls=http://127.0.0.1:2379
+    - --listen-peer-urls=http://0.0.0.0:2380
+    - --initial-advertise-peer-urls=http://127.0.0.1:2380
+    - --initial-cluster=benchmark=http://127.0.0.1:2380
+  - name: etcd-load
+    cpus: '8-11'
+    load: loadgen
+    tool: '{benchmark_bin}'
+    args:
+    - load
+    - etcd
+    - --url=http://{server_host}:2379
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+    - --keys=10000
+    matrix:
+      --operation:
+      - get
+      - put
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=go
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --thread-group
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'
+- name: cpu.profiler.flink
+  programs:
+  - name: jobmanager
+    cpus: '12-13'
+    load: server
+    tool: docker
+    image: flink:1.20.1-scala_2.12-java17
+    command: jobmanager
+    args:
+    - jobmanager
+    - '8081'
+    - -Djobmanager.rpc.address=jobmanager
+    - -Drest.address=jobmanager
+    - -Drest.bind-address=0.0.0.0
+    - -Djobmanager.memory.process.size=1024m
+    - -Dmetrics.fetcher.update-interval=1000
+  - name: taskmanager
+    cpus: '2-7'
+    load: server
+    tool: docker
+    image: flink:1.20.1-scala_2.12-java17
+    command: taskmanager
+    args:
+    - -Djobmanager.rpc.address=jobmanager
+    - -Drest.address=jobmanager
+    - -Drest.bind-address=0.0.0.0
+    - -Dtaskmanager.memory.process.size=1536m
+    - -Dtaskmanager.numberOfTaskSlots=8
+  - name: flink-load
+    cpus: '8-11'
+    load: loadgen
+    tool: '{benchmark_bin}'
+    args:
+    - load
+    - flink
+    - --url=http://{server_host}:8081
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --job-id={job_id}
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=java
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/async-profiler
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.ray
+  programs:
+  - name: ray
+    cpus: '2-7'
+    load: server
+    tool: docker
+    image: rayproject/ray:2.40.0-py311-cpu
+    command: python
+    args:
+    - /work/arithmetic.py
+    - --actors=2
+    - --iterations=200000
+    - --port=7070
+  - name: ray-load
+    cpus: '8-11'
+    load: loadgen
+    tool: '{benchmark_bin}'
+    args:
+    - load
+    - ray
+    - --url=http://{server_host}:7070
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=python
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval={capture_seconds}
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --tool-path={huatuo_dir}/tools/py-spy
+    matrix:
+      --freq:
+      - '99'
+      - '999'
+- name: cpu.profiler.nats
+  programs:
+  - name: nats
+    cpus: '2-7'
+    load: server
+    tool: docker
+    image: nats:2.10.24-alpine
+    command: nats-server
+    args:
+    - --addr=0.0.0.0
+    - --port=4222
+  - name: nats-load
+    cpus: '8-11'
+    load: loadgen
+    tool: '{benchmark_bin}'
+    args:
+    - load
+    - nats
+    - --url=nats://{server_host}:4222
+    - --duration={phase_seconds}
+    - --output={raw_dir}/measurement.json
+    - --concurrency=8
+    - --payload-size=256
+  - name: profiler
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/profiler'
+    args:
+    - --type=cpu
+    - --language=go
+    - --pid={workload_pid}
+    - --duration={capture_seconds}
+    - --aggr-interval=10
+    - --output-format=collapsed
+    - --output-path={raw_dir}/profiles
+    - --log-level=info
+    - --thread-group
+    matrix:
+    - --cpu-mode:
+      - oncpu
+      --freq:
+      - '99'
+      - '999'
+    - --cpu-mode:
+      - offcpu
+      --offcpu-phase:
+      - all
+      --offcpu-min-duration-us:
+      - '0'

@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/metrics"
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/storage"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/fio"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/memtier"
 )
 
 func TestResolve(t *testing.T) {
@@ -39,7 +39,7 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := cfg.Resolve(storage.Defaults())
+	p, err := cfg.Resolve(fio.Defaults())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,21 +60,21 @@ func TestStorageMode(t *testing.T) {
 		valid bool
 	}{
 		{
-			plan:  storage.Defaults(),
+			plan:  fio.Defaults(),
 			mode:  "loop",
 			valid: true,
 		},
 		{
-			plan:  storage.Defaults(),
+			plan:  fio.Defaults(),
 			mode:  "host_file",
 			valid: true,
 		},
 		{
-			plan: storage.Defaults(),
+			plan: fio.Defaults(),
 			mode: "raw",
 		},
 		{
-			plan: metrics.Defaults(),
+			plan: memtier.ScrapeDefaults(),
 			mode: "loop",
 		},
 	} {
@@ -103,26 +103,26 @@ func TestPlanConfigRoundTrip(t *testing.T) {
 	}{
 		{
 			name:     "built-in sweep",
-			defaults: storage.Defaults(),
+			defaults: fio.Defaults(),
 		},
 		{
 			name:     "empty fio arguments",
-			defaults: storage.Defaults(),
+			defaults: fio.Defaults(),
 			settings: "args: []",
 		},
 		{
 			name:     "explicit matrix",
-			defaults: storage.Defaults(),
+			defaults: fio.Defaults(),
 			settings: "matrix: {--bs: [4k, 64k]}",
 		},
 		{
 			name:     "loop device",
-			defaults: storage.Defaults(),
+			defaults: fio.Defaults(),
 			settings: "storage_mode: loop",
 		},
 		{
 			name:     "scrape interval",
-			defaults: metrics.Defaults(),
+			defaults: memtier.ScrapeDefaults(),
 			settings: "scrape_interval: 5s",
 		},
 	} {

@@ -24,13 +24,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/command"
-	"github.com/huatuo-ai/sys-benchmark/internal/container"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/execution"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
-func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) error {
+func recoverRun(ctx context.Context, dir string) error {
 	if dir == "" {
 		return nil
 	}
@@ -44,25 +44,26 @@ func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) 
 	if previous.State == "running" {
 		return fmt.Errorf("previous worker still active at %s", dir)
 	}
-	var m result.Manifest
-	if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+	var m measurement.Manifest
+	if err = measurement.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
 		return err
 	}
 	if m.ID != previous.ID {
 		return errors.New("mismatched previous manifest")
 	}
-	scenario, ok := scenarios[m.Plan.Name]
-	if !ok {
-		return fmt.Errorf("unknown scenario in archive: %s", m.Plan.Name)
+	if m.Schema != measurement.SchemaVersion || m.Plan.Method == config.MethodUnknown || m.Description == nil {
+		return fmt.Errorf("unsupported or incomplete runtime archive schema %d", m.Schema)
 	}
+
 	if m.Directory != "" && m.Directory != dir {
 		return fmt.Errorf("copied archive cannot recover original resources")
 	}
-	rec := &result.Recorder{Dir: dir, Manifest: &m}
-	err = errors.Join(command.Cleanup(ctx, rec), container.Cleanup(ctx, rec))
-	if scenario.Cleanup != nil {
-		err = errors.Join(err, scenario.Cleanup(ctx, &m))
+	rec := &measurement.Archive{
+		Dir:      dir,
+		Manifest: &m,
 	}
+	err = errors.Join(execution.Cleanup(ctx, rec), execution.CleanupContainers(ctx, rec))
+	err = errors.Join(err, cleanupData(ctx, &m))
 	if err != nil {
 		return fmt.Errorf("recover previous run %s: %w", dir, err)
 	}
@@ -71,12 +72,12 @@ func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) 
 	}
 	previous.Cleanup = "已恢复清理"
 	previous.Updated = time.Now()
-	return result.Save(filepath.Join(dir, "status.json"), &previous)
+	return measurement.Save(filepath.Join(dir, "status.json"), &previous)
 }
 
 // Reconstruct completed pairs after a worker was terminated between samples.
-func restoreReport(dir string, m *result.Manifest, status *Status) error {
-	s := result.Summary{
+func restoreReport(dir string, m *measurement.Manifest, status *Status) error {
+	s := measurement.Summary{
 		Schema:  m.Schema,
 		ID:      m.ID,
 		Cleanup: "已恢复清理",
@@ -89,13 +90,13 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	pending := map[[2]int]map[string]result.Sample{}
+	pending := map[[2]int]map[string]measurement.Sample{}
 	if err == nil {
 		defer f.Close()
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 4096), 1<<20)
 		for scanner.Scan() {
-			var sample result.Sample
+			var sample measurement.Sample
 			if err = json.Unmarshal(scanner.Bytes(), &sample); err != nil {
 				s.Error += fmt.Sprintf("；采样日志尾部不完整 (%v)", err)
 				break
@@ -103,7 +104,7 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 			s.Samples = append(s.Samples, sample)
 			key := [2]int{sample.Case, sample.Round}
 			if pending[key] == nil {
-				pending[key] = map[string]result.Sample{}
+				pending[key] = map[string]measurement.Sample{}
 			}
 			if _, exists := pending[key][sample.Group]; exists {
 				s.Error += "；重复组别样本"
@@ -113,7 +114,7 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 			if len(pending[key]) != 2 {
 				continue
 			}
-			pair, err := result.Compare(pending[key]["baseline"], pending[key]["candidate"])
+			pair, err := measurement.Compare(pending[key]["baseline"], pending[key]["candidate"], m.Description)
 			if err != nil {
 				s.Error += "；" + err.Error()
 				continue
@@ -132,11 +133,15 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 	}
 	status.Skipped = len(m.Skipped)
 	status.Error = s.Error
-	if err = result.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
+	if err = measurement.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
 		return err
 	}
-	if err = result.Save(filepath.Join(dir, "result.json"), &s); err != nil {
+	if err = measurement.Save(filepath.Join(dir, "result.json"), &s); err != nil {
 		return err
 	}
-	return impact.Save(dir, dir, nil)
+	archive, err := measurement.Open(dir)
+	if err != nil {
+		return err
+	}
+	return document.Export(archive, dir, nil)
 }

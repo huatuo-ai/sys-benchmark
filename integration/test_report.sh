@@ -25,13 +25,19 @@ cd "${report_tmp}"
 mkdir -p runs/fixture
 printf 'environment: {results_dir: runs}\n' >bench.yaml
 jq -n '{
-  id: "fixture", schema_version: 1, started: "2026-01-01T00:00:00Z",
-  hardware: {"内存":"MemTotal: 1048576 kB", "网卡":"eth0 | test；eth1 test"},
-  plan: {name:"iotracing", rounds:1, order:"swap_each_round", duration_ns:1000000000}
+  id:"fixture",schema_version:4,started:"2026-01-01T00:00:00Z",
+  hardware:{"内存":"MemTotal: 1048576 kB","网卡":"eth0 | test；eth1 test"},
+  description:{version:1,layout:"fio",title:"fio I/O performance",baseline:"Baseline",candidate:"With observation",
+    definitions:[{key:{program:"fio",id:"bandwidth",series:"read"},raw_name:"read MiB/s",selector:"throughput",label:"Throughput",unit:"MiB/s",meaning:"completed I/O bandwidth",direction:"higher"}],
+    dimensions:[{key:"mode",program:"fio",option:"--rw",label:"Mode",kind:"category"}],
+    charts:{charts:[]}},
+  plan:{name:"fio-observation",method:"fio",tools:{fio:{kind:"fio",adapter_version:1}},
+    rounds:1,order:"swap_each_round",duration_ns:1000000000,
+    cases:[{mode:"read",block:"4k",depth:1,jobs:1}]}
 }' >runs/fixture/manifest.json
 jq '(.jobs[0].read.bw_bytes / 1048576) as $base | {
-  schema_version:1, id:"fixture", valid_pairs:1, cleanup:"已清理", error:"采集失败\r\n设备离线",
-  differences:[{round:1,metric:"read MiB/s",baseline:$base,candidate:($base*0.9),delta:(-0.1*$base),percent:-10}]
+  schema_version:4,id:"fixture",valid_pairs:1,cleanup:"已清理",error:"采集失败\r\n设备离线",
+  differences:[{case:1,round:1,metric:{program:"fio",id:"bandwidth",series:"read"},baseline:$base,candidate:($base*0.9),delta:(-0.1*$base),percent:-10}]
 }' "${repo_dir}/integration/testdata/test_fio.json" >runs/fixture/result.json
 "${benchmark_bin}" status --impact-report fixture >report.md
 grep -Fxq '| 项目 | 配置 |' report.md

@@ -25,12 +25,12 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
-	"github.com/huatuo-ai/sys-benchmark/workloads/elasticsearch"
-	"github.com/huatuo-ai/sys-benchmark/workloads/etcd"
-	"github.com/huatuo-ai/sys-benchmark/workloads/flink"
-	"github.com/huatuo-ai/sys-benchmark/workloads/nats"
-	"github.com/huatuo-ai/sys-benchmark/workloads/ray"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/elasticsearch"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/etcd"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/flink"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/nats"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/ray"
 )
 
 var flinkID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -97,7 +97,7 @@ func load(ctx context.Context, args []string) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second+90*time.Second)
 	defer cancel()
-	var measured result.Measurement
+	var measured measurement.Reading
 	duration := time.Duration(seconds) * time.Second
 	switch kind {
 	case "elasticsearch":
@@ -114,5 +114,5 @@ func load(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return result.Save(output, measured)
+	return measurement.Save(output, measured)
 }
