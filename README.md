@@ -1,34 +1,44 @@
 # sys-benchmark
 
-## 工具用途
+## Purpose
 
-`sys-benchmark` 在 Linux 上运行基线与开启华佗观测后的配对性能测试，评估 I/O 追踪、CPU profiling、调度观测和指标抓取对业务负载的影响，并生成报告。
+`sys-benchmark` runs paired performance tests on Linux to compare a baseline with
+Huatuo observability enabled. It measures the impact of I/O tracing, CPU profiling,
+scheduler observation, and metrics scraping on application workloads and generates
+reports.
 
-## 使用方式
+## Usage
 
-准备 Go 1.24 或更高版本、Make，以及所选配置依赖的压测工具、华佗构建产物和 BPF 权限。Docker 负载需要提前拉取配置中指定的镜像。
+You need Go 1.24 or later, Make, the workload tools and Huatuo build artifacts
+required by your configuration, and permissions to run BPF programs. For Docker
+workloads, pull the configured images first.
 
-在仓库根目录构建，并复制最小 I/O 测试配置：
+Build from the repository root and copy the minimal I/O test configuration:
 
 ```bash
 make build
 cp -n configs/benchmark.iotracing.mini.yaml bench.yaml
 ```
 
-修改 `bench.yaml` 中的 `environment.huatuo_dir`、`environment.work_dir` 和各程序的 `cpus`，使其符合本机环境。其他测试配置见 [configs](configs/)。
+Update `environment.huatuo_dir`, `environment.work_dir`, and each program's `cpus`
+in `bench.yaml` to match your host. Other test configurations are available in
+[configs](configs/).
 
-按配置中的 `benchmarks[].name` 启动测试，并查询后台进度：
+Start a test using its name from `benchmarks[].name`, then check its background
+progress:
 
 ```bash
 sudo ./sys-benchmark run iotracing --config bench.yaml
 sudo ./sys-benchmark status --config bench.yaml
 ```
 
-运行结束后，打开 `<work_dir>/runs/<run-id>/report.md` 查看报告。使用启动时返回的运行编号导出报告：
+When the run finishes, open `<work_dir>/runs/<run-id>/report.md` to view the report.
+Use the run ID returned at startup to export it:
 
 ```bash
-read -r -p '运行编号: ' run_id
+read -r -p 'Run ID: ' run_id
 sudo ./sys-benchmark status --impact-report "$run_id" --config bench.yaml --output ./export
 ```
 
-导出的报告位于 `export/report.md`；省略 `--output` 时，Markdown 输出到标准输出。
+The exported report is saved to `export/report.md`. Omit `--output` to print
+Markdown to standard output.
