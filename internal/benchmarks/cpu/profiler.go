@@ -202,7 +202,7 @@ func (s *Session) Measure(ctx context.Context, sample *result.Sample, phase func
 	}
 	p := s.Manifest.Plan
 	raw := filepath.Join(s.Dir, sample.Raw)
-	runtimeDir := filepath.Join(s.Dir, "runtime", fmt.Sprintf("c%d-r%d-%s", sample.Case, sample.Round, sample.Group))
+	runtimeDir := filepath.Join(s.Dir, "runtime", s.Recorder.Attempt, fmt.Sprintf("c%d-r%d-%s", sample.Case, sample.Round, sample.Group))
 	if err = os.MkdirAll(runtimeDir, 0700); err != nil {
 		return err
 	}

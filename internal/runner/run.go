@@ -18,7 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/command"
@@ -28,9 +31,9 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/result"
 )
 
-func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, scenario Scenario) error {
+func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, scenario Scenario, resume []string) error {
 	summary := result.Summary{
-		Schema: result.SchemaVersion,
+		Schema: m.Schema,
 		ID:     m.ID,
 	}
 	update := func(phase string) error {
@@ -38,43 +41,88 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 		s.Updated = time.Now()
 		return result.Save(filepath.Join(dir, "status.json"), s)
 	}
-	m.Hardware, m.Software = host.Inventory(ctx, m.Plan.Environment.WorkDir)
-	m.Resources = map[string]string{}
+	if len(resume) == 0 {
+		m.Hardware, m.Software = host.Inventory(ctx, m.Plan.Environment.WorkDir)
+		m.Resources = map[string]string{}
+	}
+
 	rec := &result.Recorder{
 		Dir:      dir,
 		Manifest: m,
 	}
 	session := scenario.Open(rec)
+	var ledger *result.RetestLog
 	work := func() error {
 		if err := update("环境预检"); err != nil {
 			return err
 		}
-		if err := session.Prepare(ctx); err != nil {
-			return err
+		if len(resume) > 0 {
+			initial, err := initialMeasurements(dir, m, false)
+			if err != nil {
+				return err
+			}
+			summary = *initial
+			ledger, err = result.LoadRetests(dir, m)
+			if err != nil {
+				return err
+			}
+			s.Completed = len(m.Plan.Combinations) - len(m.Skipped)
+			s.ValidPairs = summary.ValidPairs
+		}
+		if ledger != nil && ledger.Complete() {
+			return nil
+		}
+		originalSkipped := m.Skipped
+		prepErr := session.Prepare(ctx)
+		currentSkipped := m.Skipped
+		if ledger != nil {
+			m.Skipped = originalSkipped
+		}
+		if prepErr != nil {
+			return prepErr
 		}
 		s.Skipped = len(m.Skipped)
-		for i := range max(1, len(m.Plan.Combinations)) {
-			if len(m.Plan.Combinations) > 0 {
+		run := measurementRun{
+			rec:     rec,
+			status:  s,
+			session: session,
+			update:  update,
+			skipped: currentSkipped,
+		}
+		if ledger == nil {
+			for i := range m.Plan.Combinations {
 				if _, skip := m.Skipped[i+1]; skip {
 					continue
 				}
-				s.Case = i + 1
-				s.CaseLabel = m.Plan.Combinations[i].Description()
-
+				if err := run.measureCase(ctx, i+1, &summary, ""); err != nil {
+					return err
+				}
+				s.Completed++
 			}
-			rec.Case = s.Case
-			if err := runRounds(ctx, m, s, session, &summary, dir, update); err != nil {
+			var err error
+			ledger, err = impact.PlanRetests(m, &summary, *m.Plan.Retest)
+			if err != nil {
 				return err
 			}
-			s.Completed++
+			if err = saveLedger(dir, ledger); err != nil {
+				return err
+			}
 		}
-
-		return nil
+		return run.retest(ctx, ledger, resume)
 	}
 	runErr := work()
+	if ledger != nil {
+		runErr = errors.Join(runErr, mergeAccepted(dir, m, &summary, ledger))
+	}
+	s.PlannedPairs = (len(m.Plan.Combinations) - len(m.Skipped)) * m.Plan.Rounds
+	for _, n := range summary.CaseRounds {
+		s.PlannedPairs += n - m.Plan.Rounds
+	}
+	s.ValidPairs = summary.ValidPairs
 	failedPhase := s.Phase
 	stageErr := update("资源清理")
 	rec.Case = s.Case
+	rec.Attempt = ""
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cleanupCancel()
 	cleanErr := errors.Join(command.Cleanup(cleanupCtx, rec), container.Cleanup(cleanupCtx, rec))
@@ -91,12 +139,18 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 		summary.Error = err.Error()
 	}
 	writeErr := errors.Join(result.Save(filepath.Join(dir, "manifest.json"), m), result.Save(filepath.Join(dir, "result.json"), &summary))
-	if writeErr == nil {
-		writeErr = impact.Save(dir, dir, nil)
+	if writeErr == nil && err == nil && summary.Retest != nil && summary.Retest.Complete() {
+		writeErr = impact.Save(dir, dir, nil, m, &summary)
 	}
 	err = errors.Join(err, writeErr)
 	s.State = "completed"
+	if err == nil && summary.Retest != nil && !summary.Retest.Complete() {
+		s.State = "pending"
+	}
 	phase := "完成"
+	if s.State == "pending" {
+		phase = "仍有待复核组合"
+	}
 	if err != nil {
 		s.State = "failed"
 		s.Error = err.Error()
@@ -108,15 +162,97 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	return errors.Join(err, update(phase))
 }
 
-func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Session, summary *result.Summary, dir string, update func(string) error) error {
+type measurementRun struct {
+	rec     *result.Recorder
+	status  *Status
+	session Session
+	skipped map[int]string
+	update  func(string) error
+}
+
+func (r *measurementRun) retest(ctx context.Context, l *result.RetestLog, selection []string) error {
+	for i := range l.Cases {
+		c := &l.Cases[i]
+		if len(selection) > 0 && selection[0] != "all" && !slices.Contains(selection, strconv.Itoa(c.ID)) {
+			continue
+		}
+		if state := c.State(l.Policy.MaxRounds); state == "passed" || state == "exhausted" {
+			continue
+		}
+		if reason := r.skipped[c.ID]; reason != "" {
+			return fmt.Errorf("复核组合 %d 当前环境不可用: %s", c.ID, reason)
+		}
+		for len(c.Attempts) < l.Policy.MaxRounds {
+			a := result.Attempt{
+				State: "running",
+				Raw:   result.AttemptPath(c.ID, len(c.Attempts)+1),
+			}
+			c.Attempts = append(c.Attempts, a)
+			if err := saveLedger(r.rec.Dir, l); err != nil {
+				return err
+			}
+			var batch result.Summary
+			err := r.measureCase(ctx, c.ID, &batch, a.Raw)
+			if checkErr := finishAttempt(r.rec.Manifest, l, c.ID, &a, &batch, err); checkErr != nil {
+				return errors.Join(err, checkErr)
+			}
+			c.Attempts[len(c.Attempts)-1] = a
+			if saveErr := saveLedger(r.rec.Dir, l); saveErr != nil {
+				return errors.Join(err, saveErr)
+			}
+			if err != nil {
+				return fmt.Errorf("复核组合 %d: %w", c.ID, err)
+			}
+			if a.State == "passed" {
+				break
+			}
+		}
+		if c.State(l.Policy.MaxRounds) == "exhausted" {
+			return fmt.Errorf("组合 %d 复测次数耗尽（%d/%d），详见 %s", c.ID, len(c.Attempts), l.Policy.MaxRounds, result.RetestFile)
+		}
+	}
+	for _, c := range l.Cases {
+		if c.State(l.Policy.MaxRounds) == "exhausted" {
+			return fmt.Errorf("组合 %d 复测次数耗尽", c.ID)
+		}
+	}
+	return nil
+}
+
+func (r *measurementRun) measureCase(ctx context.Context, id int, summary *result.Summary, attempt string) error {
+	m, s := r.rec.Manifest, r.status
+	s.Case = id
+	r.rec.Case = id
+	r.rec.Attempt = attempt
+	s.CaseLabel = m.Plan.Combinations[id-1].Description()
+	update := r.update
+	raw := attempt
+	if attempt == "" {
+		raw = "raw"
+		if s.Cases > 1 {
+			raw = fmt.Sprintf("raw/case-%03d", id)
+		}
+	} else {
+		update = func(phase string) error { return r.update("复核 " + filepath.Base(attempt) + " · " + phase) }
+	}
+	if err := os.MkdirAll(filepath.Join(r.rec.Dir, raw), 0700); err != nil {
+		return err
+	}
+	journal := filepath.Join(r.rec.Dir, attempt, "samples.jsonl")
+
 	for index := range m.Plan.Rounds {
 		round := index + 1
 		order := [2]string{"baseline", "candidate"}
-		if round%2 == 0 {
+		candidateFirst := round%2 == 0
+		if attempt != "" {
+			candidateFirst = round%2 == 1
+		}
+		if candidateFirst {
 			order[0], order[1] = order[1], order[0]
 		}
 		s.Round = round
-		var pair [2]result.Sample
+		var first result.Sample
+		var diffs []result.Difference
 		for i, group := range order {
 			s.Group = group
 			if err := ctx.Err(); err != nil {
@@ -130,33 +266,35 @@ func runRounds(ctx context.Context, m *result.Manifest, s *Status, session Sessi
 				Round:   round,
 				Group:   group,
 				Started: time.Now(),
-				Raw:     fmt.Sprintf("raw/%03d-%s", round, group),
+				Raw:     filepath.Join(raw, fmt.Sprintf("%03d-%s", round, group)),
 			}
-			if s.Cases > 1 {
-				sample.Raw = fmt.Sprintf("raw/case-%03d/%03d-%s", s.Case, round, group)
-			}
-			err := session.Measure(ctx, &sample, update)
+			err := r.session.Measure(ctx, &sample, update)
 			sample.Finished = time.Now()
 			if err != nil {
 				sample.Error = err.Error()
 			}
-			pair[i] = sample
+			if i == 0 {
+				first = sample
+			} else if err == nil && first.InvalidReason == "" && sample.InvalidReason == "" {
+				var compareErr error
+				diffs, compareErr = result.Compare(first, sample)
+				if compareErr != nil {
+					sample.InvalidReason = compareErr.Error()
+				}
+			}
 			summary.Samples = append(summary.Samples, sample)
-			saveErr := result.Append(filepath.Join(dir, "samples.jsonl"), sample)
+			saveErr := result.Append(journal, sample)
 			if err != nil || saveErr != nil {
 				return errors.Join(err, saveErr)
 			}
 		}
-		if pair[0].InvalidReason != "" || pair[1].InvalidReason != "" {
-			continue
+		if len(diffs) > 0 {
+			summary.Differences = append(summary.Differences, diffs...)
+			summary.ValidPairs++
 		}
-		diffs, err := result.Compare(pair[0], pair[1])
-		if err != nil {
-			return err
+		if attempt == "" {
+			s.ValidPairs = summary.ValidPairs
 		}
-		summary.Differences = append(summary.Differences, diffs...)
-		summary.ValidPairs++
-		s.ValidPairs = summary.ValidPairs
 	}
 	return nil
 }

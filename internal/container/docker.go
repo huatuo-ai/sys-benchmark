@@ -215,8 +215,18 @@ func (e *Engine) Preflight(ctx context.Context, programs []config.Program) error
 	return result.Save(filepath.Join(e.Archive.Dir, "manifest.json"), e.Archive.Manifest)
 }
 
+// Resource names also identify archived Docker logs. Each retest needs
+// distinct names even after the previous containers have been released.
+func (e *Engine) resourceName(program string) string {
+	prefix := fmt.Sprintf("hb-%s-c%d", e.Archive.Manifest.ID, e.Archive.Case)
+	if e.Archive.Attempt != "" {
+		prefix += "-retest" + filepath.Base(e.Archive.Attempt)
+	}
+	return fmt.Sprintf("%s-r%d-%s-%s", prefix, e.Round, e.Group, program)
+}
+
 func (e *Engine) CreateNetwork(ctx context.Context) error {
-	name := fmt.Sprintf("hb-%s-c%d-r%d-%s-net", e.Archive.Manifest.ID, e.Archive.Case, e.Round, e.Group)
+	name := e.resourceName("net")
 	index := len(e.Archive.Manifest.Owned)
 	e.Archive.Manifest.Owned = append(e.Archive.Manifest.Owned, result.Resource{Kind: "network", Name: name, State: "planned"})
 	if err := result.Save(filepath.Join(e.Archive.Dir, "manifest.json"), e.Archive.Manifest); err != nil {
@@ -240,7 +250,7 @@ func (e *Engine) Create(ctx context.Context, p config.Program, variables map[str
 	if !ok {
 		return nil, fmt.Errorf("image %s was not verified before measurement", p.Image)
 	}
-	name := fmt.Sprintf("hb-%s-c%d-r%d-%s-%s", e.Archive.Manifest.ID, e.Archive.Case, e.Round, e.Group, p.Name)
+	name := e.resourceName(p.Name)
 	if err := os.MkdirAll(raw, 0700); err != nil {
 		return nil, err
 	}

@@ -83,6 +83,7 @@ func writeMarkdown(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data 
 	b.WriteString(gallery)
 	analysisTables(b, m, s, data, rules)
 	diagnosticTable(b, s)
+	writeRetests(b, s.Retest, archiveLink)
 	fmt.Fprintf(b, "\n[生效配置](%s) · [各轮命令](%s)\n", archiveLink("bench.yaml"), archiveLink("manifest.json"))
 }
 
@@ -127,7 +128,7 @@ func method(b *bytes.Buffer, m *result.Manifest, s *result.Summary) {
 		var lines []string
 		var backgroundPID string
 		for _, cmd := range m.Commands {
-			if cmd.Group != group.key || cmd.Round > 1 || cmd.Round == 1 && cmd.Case != first {
+			if cmd.Attempt != "" || cmd.Group != group.key || cmd.Round > 1 || cmd.Round == 1 && cmd.Case != first {
 				continue
 			}
 			line := commandLine(cmd.Argv)
@@ -220,6 +221,23 @@ func diagnosticTable(b *bytes.Buffer, s *result.Summary) {
 				kind = "folded stacks"
 			}
 			fmt.Fprintf(b, "\n- 组合 %d / 第 %d 轮：%s，PID %v，证据类型 %s，数量／权重 %d，产物 %d 个。\n", sample.Case, sample.Round, cell(evidence.Program), evidence.PIDs, cell(kind), evidence.Weight, len(evidence.Files))
+		}
+	}
+}
+
+func writeRetests(b *bytes.Buffer, ledger *result.RetestLog, archiveLink func(string) string) {
+	if ledger == nil {
+		return
+	}
+	fmt.Fprintf(b, "\n### 自动复核\n\n均值阈值 %g%%，单对阈值 %g%%，每个组合最多复测 %d 次。进入复核的组合共 %d 个。[复核记录](%s)\n", ledger.Policy.MeanPercent, ledger.Policy.PairPercent, ledger.Policy.MaxRounds, len(ledger.Cases), archiveLink(result.RetestFile))
+	if len(ledger.Cases) == 0 {
+		return
+	}
+	fmt.Fprint(b, "\n| 测试 ID | 组合 | 阶段 | 状态 | 触发指标及原因 |\n|---:|---|---|---|---|\n")
+	for _, c := range ledger.Cases {
+		fmt.Fprintf(b, "| %d | %s | 初测 | 待复核 | %s |\n", c.ID, cell(c.Description), cell(result.DescribeDeviations(c.Initial)))
+		for i, a := range c.Attempts {
+			fmt.Fprintf(b, "| %d | %s | [复测 %d](%s) | %s | %s |\n", c.ID, cell(c.Description), i+1, archiveLink(a.Raw+"/"), a.State, cell(result.DescribeDeviations(a.Issues)))
 		}
 	}
 }

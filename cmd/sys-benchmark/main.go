@@ -40,6 +40,8 @@ import (
 const usage = `sys-benchmark run <benchmark> [--config <file>] [--charts <file>]
 sys-benchmark status [<run-id>]
 sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]
+sys-benchmark retest <run-id> [--list | --ids 318,387] [--wait]
+sys-benchmark render <run-id> --output <dir> [--partial]
 sys-benchmark load <elasticsearch|etcd|flink|ray|nats> --help
 
 benchmark: iotracing, metrics.scrape, cpu.scheduler, cpu.profiler,
@@ -84,10 +86,10 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if args[0] == "_worker" && len(args) == 2 {
-		return runner.Worker(ctx, args[1], scenarios)
+	if args[0] == "_worker" && len(args) >= 2 {
+		return runner.Worker(ctx, args[1], scenarios, args[2:])
 	}
-	if args[0] != "run" && args[0] != "status" {
+	if args[0] != "run" && args[0] != "status" && args[0] != "retest" && args[0] != "render" {
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
 	configPath, args, err := configurationArgs(args)
@@ -129,6 +131,16 @@ func run(ctx context.Context, args []string) error {
 		fmt.Printf("运行编号 %s\n结果目录 %s\n", filepath.Base(dir), dir)
 		return nil
 	}
+	roots := []string{}
+	if cfg.Environment.WorkDir != "" {
+		roots = append(roots, filepath.Join(cfg.Environment.WorkDir, "runs"))
+	}
+	if cfg.Environment.ResultsDir != "" && (len(roots) == 0 || roots[0] != cfg.Environment.ResultsDir) {
+		roots = append(roots, cfg.Environment.ResultsDir)
+	}
+	if args[0] == "retest" || args[0] == "render" {
+		return archiveCommand(ctx, args, roots, scenarios)
+	}
 	var id string
 	offline := len(args) >= 3 && args[1] == "--impact-report"
 	switch {
@@ -139,13 +151,6 @@ func run(ctx context.Context, args []string) error {
 	case len(args) == 1:
 	default:
 		return fmt.Errorf("usage: sys-benchmark status [<run-id> | --impact-report <run-id>]")
-	}
-	roots := []string{}
-	if cfg.Environment.WorkDir != "" {
-		roots = append(roots, filepath.Join(cfg.Environment.WorkDir, "runs"))
-	}
-	if cfg.Environment.ResultsDir != "" && (len(roots) == 0 || roots[0] != cfg.Environment.ResultsDir) {
-		roots = append(roots, cfg.Environment.ResultsDir)
 	}
 	if offline {
 		if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
@@ -159,10 +164,14 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if output != "" {
-			return impact.Save(archiveDir, output, requested)
+		m, s, err := runner.Measurements(archiveDir, false)
+		if err != nil {
+			return err
 		}
-		return impact.Render(archiveDir, os.Stdout)
+		if output != "" {
+			return impact.Save(archiveDir, output, requested, m, s)
+		}
+		return impact.Render(archiveDir, os.Stdout, m, s)
 	}
 	dir, s, err := runner.FindInRoots(roots, id)
 	if err != nil {
@@ -172,7 +181,11 @@ func run(ctx context.Context, args []string) error {
 	if s.State == "running" {
 		end = time.Now()
 	}
-	fmt.Printf("运行编号 %s\n场景 %s\n状态 %s\n进度 第 %d/%d 轮 %s %s\n已用时间 %s\n有效配对 %d/%d\n", s.ID, s.Scenario, s.State, s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, s.Rounds*max(s.Cases, 1))
+	planned := s.PlannedPairs
+	if planned == 0 && (s.Skipped < s.Cases || s.Cases == 0) {
+		planned = s.Rounds * max(s.Cases, 1)
+	}
+	fmt.Printf("运行编号 %s\n场景 %s\n状态 %s\n进度 第 %d/%d 轮 %s %s\n已用时间 %s\n有效配对 %d/%d\n", s.ID, s.Scenario, s.State, s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
 	if s.Cases > 0 {
 		fmt.Printf("组合 %d/%d %s，已完成 %d，跳过 %d\n", s.Case, s.Cases, s.CaseLabel, s.Completed, s.Skipped)
 	}
@@ -183,7 +196,10 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("失败原因", s.Error)
 	}
 	fmt.Println("日志", filepath.Join(dir, "worker.log"))
-	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil {
+	if _, err = os.Stat(filepath.Join(dir, result.RetestFile)); err == nil {
+		fmt.Println("复核记录", filepath.Join(dir, result.RetestFile))
+	}
+	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil && s.State == "completed" {
 		fmt.Println("报告", filepath.Join(dir, "report.md"))
 	}
 	return nil

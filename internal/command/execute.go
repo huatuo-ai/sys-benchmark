@@ -93,6 +93,7 @@ func Start(ctx context.Context, rec *result.Recorder, program config.Program, va
 	defer log.Close()
 	index := len(rec.Manifest.Commands)
 	rec.Manifest.Commands = append(rec.Manifest.Commands, result.Command{
+		Attempt:   rec.Attempt,
 		Case:      rec.Case,
 		Round:     round,
 		Group:     group,

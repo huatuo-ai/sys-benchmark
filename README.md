@@ -29,11 +29,11 @@ CPU 与调度场景使用 [CPU 配置示例](configs/cpu.example.yaml)。原生�
 
 轮数、测量时长和 fio 矩阵可在 YAML 中调整。[默认配置](configs/bench.example.yaml) · [矩阵示例](configs/bench.full.yaml) · [场景配置与绘图选项](docs/usage.md)
 
-要快速查看 iotracing 报告，使用 [报告验证配置](configs/benchmark.iotracing.mini.yaml)。调整其中的两个环境路径后，执行 `./sys-benchmark run iotracing --config configs/benchmark.iotracing.mini.yaml`。该计划需要 4 个可用逻辑 CPU，以 4 个顺序读组合分别画出块大小、jobs 数和队列深度的对比。每组测量 2 秒，两对共 16 次 fio 测量。
+要快速查看 iotracing 报告，使用 [报告验证配置](configs/benchmark.iotracing.mini.yaml)。调整其中的两个环境路径后，执行 `./sys-benchmark run iotracing --config configs/benchmark.iotracing.mini.yaml`。该计划需要 4 个可用逻辑 CPU，以 4 个顺序读组合分别画出块大小、jobs 数和队列深度的对比。每组测量 2 秒，初测共 16 次 fio 测量。
 
 **16 CPU 的 iotracing 全量评测**覆盖顺序读、顺序写、随机读、随机写四种模式。每种模式交叉扫描 5 档每 job 队列深度（1、2、4、8、16）、5 档块大小（4 KiB、16 KiB、64 KiB、256 KiB、1 MiB）和 4 档 jobs 数（2、4、8、16），共 400 个组合。fio 使用进程可用的逻辑 CPU，完整执行需要至少 16 个。可用 CPU 较少时会跳过 jobs 数超出可用 CPU 数的组合。[16 CPU 全量配置](configs/benchmark.iotracing.16-cpus.yaml)
 
-在配置中调整环境路径后，使用以下命令启动。每个组合按 AB、BA 执行两对，共 1,600 次 fio 测量。每个样本覆写并同步各 job 的 32 MiB 文件，在末次同步 3 秒后启动 fio。仅预热和测量合计 7 小时 33 分 20 秒，另计准备、等待及进程启停时间。
+在配置中调整环境路径后，使用以下命令启动。初测每个组合按 AB、BA 执行两对，共 1,600 次 fio 测量。每个样本覆写并同步各 job 的 32 MiB 文件，在末次同步 3 秒后启动 fio。仅预热和测量合计 7 小时 33 分 20 秒，另计准备、等待及进程启停时间。
 
 ```bash
 ./sys-benchmark run iotracing --config configs/benchmark.iotracing.16-cpus.yaml
@@ -49,12 +49,14 @@ make
 ./sys-benchmark status
 ```
 
-测量指标抓取影响时，运行 `./sys-benchmark run metrics.scrape`。CPU 示例运行 `./sys-benchmark run cpu.profiler.etcd --config configs/cpu.example.yaml`。JVM/Python profiling 需要按本机修改 `--tool-path`；Ray 示例使用 amd64 CPU 镜像，arm64 主机需调整场景配置中的标签并提前拉取对应镜像。运行结束后，打开 `<work_dir>/runs/<run-id>/report.md` 查看报告和图表。要从已有归档导出报告，输入启动时返回的运行编号。
+测量指标抓取影响时，运行 `./sys-benchmark run metrics.scrape`。CPU 示例运行 `./sys-benchmark run cpu.profiler.etcd --config configs/cpu.example.yaml`。JVM/Python profiling 需要按本机修改 `--tool-path`；Ray 示例使用 amd64 CPU 镜像，arm64 主机需调整场景配置中的标签并提前拉取对应镜像。全部组合通过复核后，打开 `<work_dir>/runs/<run-id>/report.md` 查看报告和图表。要从已有归档导出报告，输入启动时返回的运行编号。
 
 ```bash
 read -r -p 'Run ID: ' run_id
 ./sys-benchmark status --impact-report "$run_id" --output ./export
 ```
+
+所有场景在初测结束后自动复核。默认两组均值相差达到 5%，或任意一对相差达到 10%，即进入复测。使用 `retest <run-id> --list` 查看档位和原因。[复核配置、续测与离线绘图](docs/retest.md)
 
 导出的报告为 `export/report.md`。省略 `--output ./export` 时，命令将 Markdown 写到标准输出。
 

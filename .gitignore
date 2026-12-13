@@ -1,4 +1,5 @@
 /_output/
 /sys-benchmark
 /bench.yaml
-/docs/
+/docs/*
+!/docs/retest.md

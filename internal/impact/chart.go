@@ -155,7 +155,7 @@ func planMetric(rules *chartRules, data *runComparison, spec config.ChartSpec, s
 
 			if round {
 				if pairs != nil {
-					addRoundPoints(group, ticks, pairs, row.caseNumber, data.plannedRounds)
+					addRoundPoints(group, ticks, pairs, row.caseNumber, row.rounds)
 				}
 				continue
 			}

@@ -27,26 +27,27 @@ import (
 )
 
 type Status struct {
-	Case       int       `json:"case,omitempty"`
-	Cases      int       `json:"cases,omitempty"`
-	CaseLabel  string    `json:"case_label,omitempty"`
-	Completed  int       `json:"completed_cases,omitempty"`
-	Skipped    int       `json:"skipped_cases,omitempty"`
-	ID         string    `json:"id"`
-	Scenario   string    `json:"scenario"`
-	State      string    `json:"state"`
-	Phase      string    `json:"phase"`
-	Round      int       `json:"round"`
-	Rounds     int       `json:"rounds"`
-	Group      string    `json:"group"`
-	Started    time.Time `json:"started"`
-	Updated    time.Time `json:"updated"`
-	ValidPairs int       `json:"valid_pairs"`
-	PID        int       `json:"pid"`
-	BootID     string    `json:"boot_id"`
-	StartTicks string    `json:"start_ticks"`
-	Error      string    `json:"error,omitempty"`
-	Cleanup    string    `json:"cleanup,omitempty"`
+	PlannedPairs int       `json:"planned_pairs,omitempty"`
+	Case         int       `json:"case,omitempty"`
+	Cases        int       `json:"cases,omitempty"`
+	CaseLabel    string    `json:"case_label,omitempty"`
+	Completed    int       `json:"completed_cases,omitempty"`
+	Skipped      int       `json:"skipped_cases,omitempty"`
+	ID           string    `json:"id"`
+	Scenario     string    `json:"scenario"`
+	State        string    `json:"state"`
+	Phase        string    `json:"phase"`
+	Round        int       `json:"round"`
+	Rounds       int       `json:"rounds"`
+	Group        string    `json:"group"`
+	Started      time.Time `json:"started"`
+	Updated      time.Time `json:"updated"`
+	ValidPairs   int       `json:"valid_pairs"`
+	PID          int       `json:"pid"`
+	BootID       string    `json:"boot_id"`
+	StartTicks   string    `json:"start_ticks"`
+	Error        string    `json:"error,omitempty"`
+	Cleanup      string    `json:"cleanup,omitempty"`
 }
 
 func identity(pid int) (bootID, ticks string, err error) {

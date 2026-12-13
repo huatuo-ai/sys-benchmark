@@ -37,57 +37,11 @@ import (
 const lockPath = "/tmp/huatuo-benchmark.lock"
 
 func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario, snapshot config.ChartConfigSnapshot) (string, error) {
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	lock, err := acquireHost(ctx, plan.Environment.ResultsDir, scenarios)
 	if err != nil {
 		return "", err
 	}
 	defer lock.Close()
-	fi, err := lock.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return "", fmt.Errorf("unexpected owner or permissions on %s", lockPath)
-	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		owner, _ := io.ReadAll(io.LimitReader(lock, 4096))
-		return "", fmt.Errorf("host is busy (%s): %w", strings.TrimSpace(string(owner)), err)
-	}
-	previous, err := io.ReadAll(io.LimitReader(lock, 4096))
-	if err != nil {
-		return "", err
-	}
-	if err = recoverRun(ctx, string(previous), scenarios); err != nil {
-		return "", err
-	}
-	if len(previous) == 0 {
-		// /tmp can be cleared on reboot. Recover original archives only;
-		// copies made for offline reporting do not own these resources.
-		dirs, err := filepath.Glob(filepath.Join(plan.Environment.ResultsDir, "*", "status.json"))
-		if err != nil {
-			return "", err
-		}
-		for _, statusPath := range dirs {
-			dir := filepath.Dir(statusPath)
-			st, err := ReadStatus(dir)
-			if err != nil {
-				return "", err
-			}
-			if st.State != "interrupted" || st.Cleanup == "已恢复清理" {
-				continue
-			}
-			var m result.Manifest
-			if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
-				return "", err
-			}
-			if m.Plan.Environment.ResultsDir != plan.Environment.ResultsDir || m.Plan.Environment.WorkDir != plan.Environment.WorkDir {
-				continue
-			}
-			if err = recoverRun(ctx, dir, scenarios); err != nil {
-				return "", err
-			}
-		}
-	}
 	var nonce [6]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -137,27 +91,92 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 		return "", err
 	}
 
+	return dir, launchWorker(lock, dir, nil, false)
+}
+
+func acquireHost(ctx context.Context, resultsDir string, scenarios map[string]Scenario) (*os.File, error) {
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			lock.Close()
+		}
+	}()
+	fi, err := lock.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("unexpected owner or permissions on %s", lockPath)
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		owner, _ := io.ReadAll(io.LimitReader(lock, 4096))
+		return nil, fmt.Errorf("host is busy (%s): %w", strings.TrimSpace(string(owner)), err)
+	}
+	previous, err := io.ReadAll(io.LimitReader(lock, 4096))
+	if err != nil {
+		return nil, err
+	}
+	if err = recoverRun(ctx, string(previous), scenarios); err != nil {
+		return nil, err
+	}
+	if len(previous) == 0 {
+		// /tmp can be cleared on reboot. Recover original archives only;
+		// copies made for offline reporting do not own these resources.
+		dirs, err := filepath.Glob(filepath.Join(resultsDir, "*", "status.json"))
+		if err != nil {
+			return nil, err
+		}
+		for _, statusPath := range dirs {
+			dir := filepath.Dir(statusPath)
+			st, err := ReadStatus(dir)
+			if err != nil {
+				return nil, err
+			}
+			if st.State != "interrupted" || st.Cleanup == "已恢复清理" {
+				continue
+			}
+			var m result.Manifest
+			if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+				return nil, err
+			}
+			if m.Plan.Environment.ResultsDir != resultsDir || m.Plan.Environment.WorkDir != filepath.Dir(resultsDir) {
+				continue
+			}
+			if err = recoverRun(ctx, dir, scenarios); err != nil {
+				return nil, err
+			}
+		}
+	}
+	keep = true
+	return lock, nil
+}
+
+func launchWorker(lock *os.File, dir string, args []string, wait bool) error {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer reader.Close()
 	defer writer.Close()
-	log, err := os.Create(filepath.Join(dir, "worker.log"))
+	log, err := os.OpenFile(filepath.Join(dir, "worker.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer log.Close()
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return err
 	}
-	child := exec.Command(exe, "_worker", dir)
+	child := exec.Command(exe, append([]string{"_worker", dir}, args...)...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	child.Stdout, child.Stderr = log, log
 	child.ExtraFiles = []*os.File{lock, writer}
 	if err = child.Start(); err != nil {
-		return "", err
+		return err
 	}
 	writer.Close()
 	var ack [1]byte
@@ -167,12 +186,15 @@ func Start(ctx context.Context, plan config.Plan, scenarios map[string]Scenario,
 	if err != nil || ack[0] != 1 {
 		stopErr := child.Process.Kill()
 		waitErr := child.Wait()
-		return "", errors.Join(fmt.Errorf("worker handshake failed (see %s/worker.log)", dir), err, stopErr, waitErr)
+		return errors.Join(fmt.Errorf("worker handshake failed (see %s/worker.log)", dir), err, stopErr, waitErr)
 	}
-	return dir, child.Process.Release()
+	if wait {
+		return child.Wait()
+	}
+	return child.Process.Release()
 }
 
-func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) error {
+func Worker(ctx context.Context, dir string, scenarios map[string]Scenario, resume []string) error {
 	lock := os.NewFile(3, "lock")
 	ready := os.NewFile(4, "ready")
 	if lock == nil || ready == nil {
@@ -234,7 +256,7 @@ func Worker(ctx context.Context, dir string, scenarios map[string]Scenario) erro
 	if !ok {
 		return fmt.Errorf("unknown worker scenario %q", m.Plan.Name)
 	}
-	err = execute(ctx, dir, &m, &s, scenario)
+	err = execute(ctx, dir, &m, &s, scenario, resume)
 	if s.Cleanup == "已清理" {
 		err = errors.Join(err, lock.Truncate(0))
 	}

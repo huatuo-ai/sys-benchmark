@@ -114,20 +114,12 @@ func chartGallery(dir string, rules *chartRules, figures []chartFigure, notes []
 	return b.String(), nil
 }
 
-func compose(archiveDir, outputDir string, override *config.ChartConfig, mode publicationMode) ([]byte, error) {
-	var m result.Manifest
-	var s result.Summary
-	if err := result.Load(filepath.Join(archiveDir, "manifest.json"), &m); err != nil {
-		return nil, err
-	}
-	if err := result.Load(filepath.Join(archiveDir, "result.json"), &s); err != nil {
-		return nil, err
-	}
+func compose(archiveDir, outputDir string, override *config.ChartConfig, mode publicationMode, m *result.Manifest, s *result.Summary) ([]byte, error) {
 	if (m.Schema != 1 && m.Schema != 2 && m.Schema != result.SchemaVersion) || s.Schema != m.Schema || s.ID != m.ID {
 		return nil, fmt.Errorf("incompatible or mismatched report archive")
 	}
 
-	data, err := buildRunComparison(&m, &s)
+	data, err := buildRunComparison(m, s)
 	if err != nil {
 		return nil, err
 	}
@@ -200,12 +192,24 @@ func compose(archiveDir, outputDir string, override *config.ChartConfig, mode pu
 	}
 
 	var markdown bytes.Buffer
-	writeMarkdown(&markdown, &m, &s, data, &rules, gallery, archiveLink)
+	writeMarkdown(&markdown, m, s, data, &rules, gallery, archiveLink)
 	return markdown.Bytes(), nil
 }
 
-func Render(dir string, w io.Writer) error {
-	content, err := compose(dir, dir, nil, previewMarkdown)
+func Render(dir string, w io.Writer, m *result.Manifest, s *result.Summary) error {
+	// Historical hand-merged reports refer to their original published SVG names.
+	if len(s.CaseRounds) > 0 && s.Retest == nil {
+		f, err := os.Open(filepath.Join(dir, "report.md"))
+		if err == nil {
+			defer f.Close()
+			_, err = io.Copy(w, f)
+			return err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	content, err := compose(dir, dir, nil, previewMarkdown, m, s)
 	if err != nil {
 		return err
 	}
@@ -213,7 +217,7 @@ func Render(dir string, w io.Writer) error {
 	return err
 }
 
-func Save(archiveDir, outputDir string, override *config.ChartConfig) error {
+func Save(archiveDir, outputDir string, override *config.ChartConfig, m *result.Manifest, s *result.Summary) error {
 	archiveDir, err := filepath.Abs(archiveDir)
 	if err != nil {
 		return err
@@ -241,9 +245,56 @@ func Save(archiveDir, outputDir string, override *config.ChartConfig) error {
 		outputDir = archiveDir
 	}
 
-	content, err := compose(archiveDir, outputDir, override, publishCharts)
+	content, err := compose(archiveDir, outputDir, override, publishCharts, m, s)
 	if err != nil {
 		return err
 	}
 	return atomicWrite(filepath.Join(outputDir, "report.md"), content)
+}
+
+// ExportDirectory validates an external destination before creating any files.
+func ExportDirectory(dir, out string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	out, err = filepath.Abs(out)
+	if err != nil {
+		return "", err
+	}
+	// Resolve existing symlinks before creating the output. Keep diagnostic
+	// artifacts outside run storage, including sibling run directories.
+	root, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return "", err
+	}
+	ancestor := out
+	for {
+		_, err = os.Lstat(ancestor)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		ancestor = filepath.Dir(ancestor)
+	}
+	real, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return "", err
+	}
+	suffix, err := filepath.Rel(ancestor, out)
+	if err != nil {
+		return "", err
+	}
+	out = filepath.Join(real, suffix)
+	if out == root || strings.HasPrefix(out, root+string(os.PathSeparator)) || strings.HasPrefix(root+string(os.PathSeparator), out+string(os.PathSeparator)) || out == "/" {
+		return "", fmt.Errorf("render --output requires a directory outside the run storage")
+	}
+	if info, err := os.Lstat(filepath.Join(out, "charts")); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("invalid export charts directory")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return out, nil
 }

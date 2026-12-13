@@ -33,6 +33,7 @@ const (
 
 // Plan is the resolved configuration archived before the worker starts measurement.
 type Plan struct {
+	Retest         *RetestPolicy `json:"retest,omitempty"`
 	Programs       []Program     `json:"programs,omitempty"`
 	Combinations   []Combination `json:"combinations,omitempty"`
 	ImagesFile     string        `json:"images_file,omitempty"`
@@ -56,17 +57,17 @@ type Plan struct {
 // MarshalConfig encodes the resolved settings for the run's bench.yaml.
 // The manifest records the individual cases of a built-in fio sweep.
 func (p *Plan) MarshalConfig() ([]byte, error) {
-	if !p.Legacy && len(p.Programs) > 0 {
-		imagesFile := p.ImagesFile
-		if len(p.Images) > 0 {
-			imagesFile = "images.lock"
+	var retest *RetestOptions
+	if p.Retest != nil {
+		retest = &RetestOptions{
+			MaxRounds:   &p.Retest.MaxRounds,
+			MeanPercent: &p.Retest.MeanPercent,
+			PairPercent: &p.Retest.PairPercent,
 		}
-		return yaml.Marshal(Config{Environment: p.Environment, ImagesFile: imagesFile, Benchmarks: []Benchmark{{Name: p.Name, Programs: p.Programs, Settings: Settings{Rounds: &p.Rounds, Order: &p.Order, Warmup: &p.Warmup, Duration: &p.Duration}}}})
 	}
 	scenario := Benchmark{
 		Name:   p.Name,
-		Tool:   &p.Tool,
-		Matrix: p.Matrix,
+		Retest: retest,
 		Settings: Settings{
 			Rounds:   &p.Rounds,
 			Order:    &p.Order,
@@ -74,6 +75,20 @@ func (p *Plan) MarshalConfig() ([]byte, error) {
 			Duration: &p.Duration,
 		},
 	}
+	if !p.Legacy && len(p.Programs) > 0 {
+		imagesFile := p.ImagesFile
+		if len(p.Images) > 0 {
+			imagesFile = "images.lock"
+		}
+		scenario.Programs = p.Programs
+		return yaml.Marshal(Config{
+			Environment: p.Environment,
+			ImagesFile:  imagesFile,
+			Benchmarks:  []Benchmark{scenario},
+		})
+	}
+	scenario.Tool = &p.Tool
+	scenario.Matrix = p.Matrix
 	if p.Matrix != nil || len(p.Cases) <= 1 {
 		scenario.Args = &p.Args
 	}
@@ -101,6 +116,8 @@ func (c Config) Resolve(plan Plan) (Plan, error) {
 	if !plan.Legacy {
 		entries = c.Benchmarks
 	}
+	policy := DefaultRetestPolicy()
+	plan.Retest = &policy
 	settings := []Settings{c.Defaults}
 	seen := map[string]bool{}
 	for _, s := range entries {
@@ -110,6 +127,11 @@ func (c Config) Resolve(plan Plan) (Plan, error) {
 		seen[s.Name] = true
 		if s.Name != plan.Name {
 			continue
+		}
+		if s.Retest != nil {
+			if err := s.Retest.apply(&policy); err != nil {
+				return plan, err
+			}
 		}
 		if s.StorageMode != nil {
 			if plan.Name != "iotracing" {

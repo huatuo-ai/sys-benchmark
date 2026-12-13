@@ -39,6 +39,7 @@ func (p *metricPairs) means() (baseline, candidate float64) {
 }
 
 type caseComparison struct {
+	rounds          int
 	caseNumber      int
 	io              config.IOCase
 	description     string
@@ -48,8 +49,7 @@ type caseComparison struct {
 }
 
 type runComparison struct {
-	plannedRounds int
-	cases         []caseComparison
+	cases []caseComparison
 }
 
 func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, error) {
@@ -63,12 +63,18 @@ func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, 
 	}
 
 	data := &runComparison{
-		plannedRounds: m.Plan.Rounds,
-		cases:         make([]caseComparison, max(1, len(cases), len(m.Plan.Combinations))),
+		cases: make([]caseComparison, max(1, len(cases), len(m.Plan.Combinations))),
 	}
 	for i := range data.cases {
 		row := &data.cases[i]
 		row.caseNumber = i + 1
+		row.rounds = m.Plan.Rounds
+		if n, ok := s.CaseRounds[i+1]; ok {
+			if n < 1 {
+				return nil, fmt.Errorf("invalid round count for case %d", i+1)
+			}
+			row.rounds = n
+		}
 		row.skipReason = m.Skipped[i+1]
 		row.byArchiveMetric = make(map[string]*metricPairs)
 		if i < len(m.Plan.Combinations) {
@@ -104,32 +110,39 @@ func buildRunComparison(m *result.Manifest, s *result.Summary) (*runComparison, 
 		if number == 0 && len(m.Plan.Cases) == 0 && len(m.Plan.Combinations) == 0 {
 			number = 1
 		}
-		if number < 1 || number > len(data.cases) || d.Round < 1 || d.Round > data.plannedRounds {
+		if number < 1 || number > len(data.cases) || d.Round < 1 || d.Round > data.cases[number-1].rounds {
 			return nil, fmt.Errorf("invalid archived case %d round %d", d.Case, d.Round)
 		}
 
 		row := &data.cases[number-1]
-		pairs := row.byArchiveMetric[d.Metric]
-		if pairs == nil {
-			pairs = &metricPairs{byRound: make(map[int]*result.Difference)}
-			row.byArchiveMetric[d.Metric] = pairs
-		}
-		if _, exists := pairs.byRound[d.Round]; exists {
-			return nil, fmt.Errorf("duplicate case %d round %d metric %q", number, d.Round, d.Metric)
-		}
-		if row.skipReason != "" {
-			return nil, fmt.Errorf("archived measurement in skipped case %d", number)
-		}
-
-		pairs.byRound[d.Round] = d
-		pairs.baselineSum += d.Baseline
-		pairs.candidateSum += d.Candidate
-		if math.IsInf(pairs.baselineSum, 0) || math.IsInf(pairs.candidateSum, 0) {
-			return nil, fmt.Errorf("paired sum overflows in case %d round %d metric %q", number, d.Round, d.Metric)
+		if err := row.addPair(d); err != nil {
+			return nil, err
 		}
 	}
 
 	return data, nil
+}
+
+func (row *caseComparison) addPair(d *result.Difference) error {
+	pairs := row.byArchiveMetric[d.Metric]
+	if pairs == nil {
+		pairs = &metricPairs{byRound: make(map[int]*result.Difference)}
+		row.byArchiveMetric[d.Metric] = pairs
+	}
+	if _, exists := pairs.byRound[d.Round]; exists {
+		return fmt.Errorf("duplicate case %d round %d metric %q", row.caseNumber, d.Round, d.Metric)
+	}
+	if row.skipReason != "" {
+		return fmt.Errorf("archived measurement in skipped case %d", row.caseNumber)
+	}
+
+	pairs.byRound[d.Round] = d
+	pairs.baselineSum += d.Baseline
+	pairs.candidateSum += d.Candidate
+	if math.IsInf(pairs.baselineSum, 0) || math.IsInf(pairs.candidateSum, 0) {
+		return fmt.Errorf("paired sum overflows in case %d round %d metric %q", row.caseNumber, d.Round, d.Metric)
+	}
+	return nil
 }
 
 func change(base, candidate float64) string {
@@ -211,8 +224,7 @@ func applicationTable(b *bytes.Buffer, data *runComparison, rules *chartRules) {
 
 // pairedChanges screens the two counterbalanced relative changes without
 // discarding either measurement. A positive change has the raw metric's sign.
-func pairedChanges(pairs *metricPairs) string {
-	const threshold = 5.0
+func pairedChanges(pairs *metricPairs, threshold float64) string {
 	var changes [2]float64
 	labels := [2]string{"—", "—"}
 	var classes [2]int
@@ -266,6 +278,10 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 		divider = "---|---:|---|---:|"
 	}
 	paired := storage && m.Plan.Rounds == 2 && m.Resources["fio_job_bytes"] != ""
+	classPercent := config.DefaultRetestPolicy().MeanPercent
+	if s.Retest != nil {
+		classPercent = s.Retest.Policy.MeanPercent
+	}
 	extra, extraDivider := "", ""
 	if paired {
 		extra = " 第一对 / 第二对相对差 | 判读 |"
@@ -282,8 +298,10 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 			if storage {
 				if paired {
 					detail := "— / — | 样本不足"
-					if pairs := row.byArchiveMetric[metric]; pairs != nil {
-						detail = pairedChanges(pairs)
+					if row.rounds != 2 {
+						detail = "— | 见有效配对均值"
+					} else if pairs := row.byArchiveMetric[metric]; pairs != nil {
+						detail = pairedChanges(pairs, classPercent)
 					}
 					values += " | " + detail
 				}
@@ -291,7 +309,7 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 				mode, metric = ioLabels(c.Mode, metric)
 				fmt.Fprintf(b, " %s | %d | %s | %d |", cell(mode), c.Depth, cell(row.conditions["block_size"].label), c.Jobs)
 			}
-			fmt.Fprintf(b, " %d/%d | %s | %s |\n", count, m.Plan.Rounds, cell(metric), values)
+			fmt.Fprintf(b, " %d/%d | %s | %s |\n", count, row.rounds, cell(metric), values)
 		}
 		for _, metric := range keys(row.byArchiveMetric) {
 			v := row.byArchiveMetric[metric]
@@ -326,7 +344,7 @@ func analysisTables(b *bytes.Buffer, m *result.Manifest, s *result.Summary, data
 	}
 	fmt.Fprintln(b)
 	if paired {
-		fmt.Fprintln(b, "逐对相对差为（测试组－基线）/ 基线。吞吐与 IOPS 上升、P99 下降表示测试组表现更好。按 ±5% 分为上升、下降和阈值内。两对类别不同且相差至少 5 个百分点时标为跨轮不一致。")
+		fmt.Fprintf(b, "逐对相对差为（测试组－基线）/ 基线。吞吐与 IOPS 上升、P99 下降表示测试组表现更好。按 ±%g%% 分为上升、下降和阈值内。两对类别不同且相差至少 %g 个百分点时标为跨轮不一致。\n", classPercent, classPercent)
 	}
 	if storage {
 		for _, sample := range s.Samples {

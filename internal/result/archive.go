@@ -27,6 +27,7 @@ import (
 const SchemaVersion = 3
 
 type Command struct {
+	Attempt   string          `json:"retest_attempt,omitempty"`
 	Directory string          `json:"directory,omitempty"`
 	Program   string          `json:"program,omitempty"`
 	Load      config.LoadKind `json:"load,omitempty"`
@@ -90,6 +91,8 @@ type Sample struct {
 }
 
 type Summary struct {
+	CaseRounds  map[int]int  `json:"case_rounds,omitempty"`
+	Retest      *RetestLog   `json:"-"`
 	Schema      int          `json:"schema_version"`
 	ID          string       `json:"id"`
 	ValidPairs  int          `json:"valid_pairs"`
@@ -143,6 +146,7 @@ func Append(path string, value any) error {
 }
 
 type Recorder struct {
+	Attempt  string
 	Case     int
 	Dir      string
 	Manifest *Manifest
@@ -150,10 +154,11 @@ type Recorder struct {
 
 func (r *Recorder) Record(round int, group string, argv []string) error {
 	r.Manifest.Commands = append(r.Manifest.Commands, Command{
-		Case:  r.Case,
-		Round: round,
-		Group: group,
-		Argv:  argv,
+		Attempt: r.Attempt,
+		Case:    r.Case,
+		Round:   round,
+		Group:   group,
+		Argv:    argv,
 	})
 	return Save(filepath.Join(r.Dir, "manifest.json"), r.Manifest)
 }

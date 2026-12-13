@@ -9,6 +9,10 @@ defaults:
   duration: 60s
 benchmarks:
 - name: iotracing
+  retest:
+    max-rounds: 3
+    mean_abs_change_pct: 5
+    pair_abs_change_pct: 10
   rounds: 2
   warmup: 2s
   duration: 15s

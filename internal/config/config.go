@@ -42,6 +42,7 @@ type Settings struct {
 }
 
 type Benchmark struct {
+	Retest         *RetestOptions `yaml:"retest,omitempty"`
 	Programs       []Program      `yaml:"programs,omitempty"`
 	StorageMode    *StorageMode   `yaml:"storage_mode,omitempty"`
 	Matrix         Matrix         `yaml:"matrix,omitempty"`
