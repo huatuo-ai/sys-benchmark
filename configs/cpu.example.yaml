@@ -53,10 +53,10 @@ benchmarks:
     - --disable-kubelet
     matrix:
       --config:
-      - '{runtime_dir}/scheduler-sched-tick.conf'
-      - '{runtime_dir}/scheduler-runqlat.conf'
-      - '{runtime_dir}/scheduler-sched-blame.conf'
-      - '{runtime_dir}/scheduler-combined.conf'
+      - 'scheduler-sched-tick.conf'
+      - 'scheduler-runqlat.conf'
+      - 'scheduler-sched-blame.conf'
+      - 'scheduler-combined.conf'
 - name: cpu.profiler.elasticsearch
   programs:
   - name: elasticsearch
@@ -93,7 +93,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval=10
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     - --tool-path={huatuo_dir}/tools/async-profiler
     matrix:
@@ -144,7 +144,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval=10
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     - --thread-group
     matrix:
@@ -209,7 +209,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval=10
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     - --tool-path={huatuo_dir}/tools/async-profiler
     matrix:
@@ -250,7 +250,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval={capture_seconds}
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     - --tool-path={huatuo_dir}/tools/py-spy
     matrix:
@@ -291,7 +291,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval=10
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     - --thread-group
     matrix:

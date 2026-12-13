@@ -244,7 +244,7 @@ benchmarks:
     - --duration={capture_seconds}
     - --aggr-interval=10
     - --output-format=collapsed
-    - --output-path={raw_dir}/profiles
+    - --output-path={raw_dir}/profiles.folded
     - --log-level=info
     matrix:
     - --cpu-mode:
