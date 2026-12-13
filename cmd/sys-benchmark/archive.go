@@ -19,16 +19,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 	"github.com/huatuo-ai/sys-benchmark/internal/runner"
 )
 
-func archiveCommand(ctx context.Context, args, roots []string, scenarios map[string]runner.Scenario) error {
+func archiveCommand(ctx context.Context, args, roots []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("%s requires a run ID", args[0])
 	}
@@ -46,18 +45,18 @@ func archiveCommand(ctx context.Context, args, roots []string, scenarios map[str
 		if *out == "" || flags.NArg() != 0 {
 			return fmt.Errorf("render requires --output <directory>")
 		}
-		m, s, err := runner.Measurements(dir, *partial)
+		archive, err := runner.Measurements(dir, *partial)
 		if err != nil {
 			return err
 		}
-		if s.Error != "" && !*partial {
-			return fmt.Errorf("运行失败: %s", s.Error)
+		if archive.Summary.Error != "" && !*partial {
+			return fmt.Errorf("运行失败: %s", archive.Summary.Error)
 		}
-		dest, err := impact.ExportDirectory(dir, *out)
+		dest, err := document.ExportDirectory(dir, *out)
 		if err != nil {
 			return err
 		}
-		return impact.Save(dir, dest, nil, m, s)
+		return document.Export(archive, dest, nil)
 	}
 	list := flags.Bool("list", false, "list cases and attempts")
 	idsArg := flags.String("ids", "", "comma-separated case IDs")
@@ -90,11 +89,7 @@ func archiveCommand(ctx context.Context, args, roots []string, scenarios map[str
 		if *wait || supplied {
 			return fmt.Errorf("--list cannot be combined with --ids or --wait")
 		}
-		var m result.Manifest
-		if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
-			return err
-		}
-		l, err := runner.InspectRetests(dir, &m)
+		l, err := runner.ListRetests(dir)
 		if err != nil {
 			return err
 		}
@@ -103,13 +98,13 @@ func archiveCommand(ctx context.Context, args, roots []string, scenarios map[str
 			reason := "—"
 			if len(c.Attempts) > 0 {
 				a := c.Attempts[len(c.Attempts)-1]
-				reason = fmt.Sprintf("%s %s %s", a.State, a.Raw, result.DescribeDeviations(a.Issues))
+				reason = fmt.Sprintf("%s %s %s", a.State, a.Raw, measurement.DescribeDeviations(a.Issues))
 			}
-			fmt.Printf("%d  %s  %s  %d/%d  %s  %s\n", c.ID, c.Description, c.State(l.Policy.MaxRounds), len(c.Attempts), l.Policy.MaxRounds, result.DescribeDeviations(c.Initial), reason)
+			fmt.Printf("%d  %s  %s  %d/%d  %s  %s\n", c.ID, c.Description, c.State(l.Policy.MaxRounds), len(c.Attempts), l.Policy.MaxRounds, measurement.DescribeDeviations(c.Initial), reason)
 		}
 		return nil
 	}
-	if err = runner.Resume(ctx, dir, scenarios, ids, *wait); err != nil {
+	if err = runner.Resume(ctx, dir, ids, *wait); err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stdout, "运行目录", dir)

@@ -1,0 +1,76 @@
+# Minimal scheduler smoke benchmark derived from benchmark.cpu.scheduler.16-cpus.yaml.
+# One sched_tick configuration, one baseline/candidate pair.
+# Redis 2, memtier 4, observer 6-7; requires these CPUs on the local Linux host.
+# Keep Redis and memtier workload arguments identical to the source configuration.
+# Short windows validate execution/evidence/reporting, not small performance differences.
+# huatuo_dir and --config-dir point to the local build/config directory; change both on another host.
+# Requires a working bpftool in PATH. This host used the extracted executable at
+# ../_output/deps/bpftool/extracted/usr/lib/linux-tools-6.8.0-147/bpftool.
+environment:
+  huatuo_dir: /Users/didi/tmp-workspace/my-dev-workstation/huatuo-bamai-ccfos-dev/_output
+  work_dir: ../_output/benchmark.cpu.scheduler.mini
+defaults:
+  rounds: 1
+  order: swap_each_round
+  warmup: 1s
+  duration: 5s
+benchmarks:
+- name: cpu.scheduler
+  programs:
+  - name: redis
+    cpus: '2'
+    load: server
+    tool: docker
+    image: redis:7.2.5
+    command: redis-server
+    args:
+    # In-memory GET benchmark: no persistence, eviction or threaded I/O.
+    - '--save ""'
+    - --appendonly no
+    - --maxmemory 0
+    - --maxmemory-policy noeviction
+    - --io-threads 1
+    - --io-threads-do-reads no
+    # Disable optional background work and server-side observation.
+    - --activedefrag no
+    - --jemalloc-bg-thread no
+    - --slowlog-log-slower-than -1
+    - --latency-monitor-threshold 0
+    - --latency-tracking no
+    - '--notify-keyspace-events ""'
+    # Keep required housekeeping at a fixed rate.
+    - --hz 10
+    - --dynamic-hz no
+  - name: memtier
+    cpus: '4'
+    load: loadgen
+    tool: docker
+    image: redislabs/memtier_benchmark:2.6.2
+    args:
+    - --server={redis_host}
+    - --port=6379
+    - --key-prefix={redis_prefix}
+    - --key-minimum=1
+    - --key-maximum=10000
+    - --threads=1
+    - --clients=100
+    - --ratio=0:1
+    - --key-pattern=R:R
+    - --data-size=64
+    - --pipeline=1
+    - --test-time={phase_seconds}
+    - --print-percentiles=99
+    - --json-out-file=/results/memtier.json
+  - name: scheduler-observer
+    cpus: '6-7'
+    load: factor
+    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    args:
+    - --config-dir=/Users/didi/tmp-workspace/my-dev-workstation/sys-benchmark/configs
+    - --bpf-dir={huatuo_dir}/bpf
+    - --tools-bin-dir={huatuo_dir}/bin
+    - --region=benchmark
+    - --disable-storage
+    - --disable-kubelet
+    # bamai resolves --config relative to --config-dir.
+    - --config=benchmark.cpu.scheduler.mini.conf

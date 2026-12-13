@@ -24,34 +24,38 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/command"
-	"github.com/huatuo-ai/sys-benchmark/internal/container"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/execution"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
-func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, scenario Scenario, resume []string) error {
-	summary := result.Summary{
+func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status, resume []string) error {
+	summary := measurement.Summary{
 		Schema: m.Schema,
 		ID:     m.ID,
 	}
 	update := func(phase string) error {
 		s.Phase = phase
 		s.Updated = time.Now()
-		return result.Save(filepath.Join(dir, "status.json"), s)
+		return measurement.Save(filepath.Join(dir, "status.json"), s)
 	}
 	if len(resume) == 0 {
 		m.Hardware, m.Software = host.Inventory(ctx, m.Plan.Environment.WorkDir)
-		m.Resources = map[string]string{}
+	}
+	if m.Software == nil {
+		m.Software = make(map[string]string)
+	}
+	if m.Resources == nil {
+		m.Resources = make(map[string]string)
 	}
 
-	rec := &result.Recorder{
+	rec := &measurement.Archive{
 		Dir:      dir,
 		Manifest: m,
 	}
-	session := scenario.Open(rec)
-	var ledger *result.RetestLog
+	session := &session{Archive: rec}
+	var ledger *measurement.RetestLog
 	work := func() error {
 		if err := update("环境预检"); err != nil {
 			return err
@@ -62,7 +66,7 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 				return err
 			}
 			summary = *initial
-			ledger, err = result.LoadRetests(dir, m)
+			ledger, err = measurement.LoadRetests(dir, m)
 			if err != nil {
 				return err
 			}
@@ -100,7 +104,7 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 				s.Completed++
 			}
 			var err error
-			ledger, err = impact.PlanRetests(m, &summary, *m.Plan.Retest)
+			ledger, err = measurement.PlanRetests(m, &summary, *m.Plan.Retest)
 			if err != nil {
 				return err
 			}
@@ -125,10 +129,7 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	rec.Attempt = ""
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cleanupCancel()
-	cleanErr := errors.Join(command.Cleanup(cleanupCtx, rec), container.Cleanup(cleanupCtx, rec))
-	if scenario.Cleanup != nil {
-		cleanErr = errors.Join(cleanErr, scenario.Cleanup(cleanupCtx, m))
-	}
+	cleanErr := errors.Join(execution.Cleanup(cleanupCtx, rec), execution.CleanupContainers(cleanupCtx, rec), cleanupData(cleanupCtx, m))
 	s.Cleanup = "已清理"
 	if cleanErr != nil {
 		s.Cleanup = cleanErr.Error()
@@ -138,9 +139,10 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 	if err != nil {
 		summary.Error = err.Error()
 	}
-	writeErr := errors.Join(result.Save(filepath.Join(dir, "manifest.json"), m), result.Save(filepath.Join(dir, "result.json"), &summary))
+	writeErr := errors.Join(measurement.Save(filepath.Join(dir, "manifest.json"), m), measurement.Save(filepath.Join(dir, "result.json"), &summary))
 	if writeErr == nil && err == nil && summary.Retest != nil && summary.Retest.Complete() {
-		writeErr = impact.Save(dir, dir, nil, m, &summary)
+		rec.Summary = &summary
+		writeErr = document.Export(rec, dir, nil)
 	}
 	err = errors.Join(err, writeErr)
 	s.State = "completed"
@@ -163,14 +165,14 @@ func execute(ctx context.Context, dir string, m *result.Manifest, s *Status, sce
 }
 
 type measurementRun struct {
-	rec     *result.Recorder
+	rec     *measurement.Archive
 	status  *Status
-	session Session
+	session *session
 	skipped map[int]string
 	update  func(string) error
 }
 
-func (r *measurementRun) retest(ctx context.Context, l *result.RetestLog, selection []string) error {
+func (r *measurementRun) retest(ctx context.Context, l *measurement.RetestLog, selection []string) error {
 	for i := range l.Cases {
 		c := &l.Cases[i]
 		if len(selection) > 0 && selection[0] != "all" && !slices.Contains(selection, strconv.Itoa(c.ID)) {
@@ -183,15 +185,16 @@ func (r *measurementRun) retest(ctx context.Context, l *result.RetestLog, select
 			return fmt.Errorf("复核组合 %d 当前环境不可用: %s", c.ID, reason)
 		}
 		for len(c.Attempts) < l.Policy.MaxRounds {
-			a := result.Attempt{
-				State: "running",
-				Raw:   result.AttemptPath(c.ID, len(c.Attempts)+1),
+			a := measurement.Attempt{
+				Schema: measurement.SchemaVersion,
+				State:  "running",
+				Raw:    measurement.AttemptPath(c.ID, len(c.Attempts)+1),
 			}
 			c.Attempts = append(c.Attempts, a)
 			if err := saveLedger(r.rec.Dir, l); err != nil {
 				return err
 			}
-			var batch result.Summary
+			var batch measurement.Summary
 			err := r.measureCase(ctx, c.ID, &batch, a.Raw)
 			if checkErr := finishAttempt(r.rec.Manifest, l, c.ID, &a, &batch, err); checkErr != nil {
 				return errors.Join(err, checkErr)
@@ -208,7 +211,7 @@ func (r *measurementRun) retest(ctx context.Context, l *result.RetestLog, select
 			}
 		}
 		if c.State(l.Policy.MaxRounds) == "exhausted" {
-			return fmt.Errorf("组合 %d 复测次数耗尽（%d/%d），详见 %s", c.ID, len(c.Attempts), l.Policy.MaxRounds, result.RetestFile)
+			return fmt.Errorf("组合 %d 复测次数耗尽（%d/%d），详见 %s", c.ID, len(c.Attempts), l.Policy.MaxRounds, measurement.RetestFile)
 		}
 	}
 	for _, c := range l.Cases {
@@ -219,7 +222,7 @@ func (r *measurementRun) retest(ctx context.Context, l *result.RetestLog, select
 	return nil
 }
 
-func (r *measurementRun) measureCase(ctx context.Context, id int, summary *result.Summary, attempt string) error {
+func (r *measurementRun) measureCase(ctx context.Context, id int, summary *measurement.Summary, attempt string) error {
 	m, s := r.rec.Manifest, r.status
 	s.Case = id
 	r.rec.Case = id
@@ -251,8 +254,8 @@ func (r *measurementRun) measureCase(ctx context.Context, id int, summary *resul
 			order[0], order[1] = order[1], order[0]
 		}
 		s.Round = round
-		var first result.Sample
-		var diffs []result.Difference
+		var first measurement.Sample
+		var diffs []measurement.Difference
 		for i, group := range order {
 			s.Group = group
 			if err := ctx.Err(); err != nil {
@@ -261,7 +264,7 @@ func (r *measurementRun) measureCase(ctx context.Context, id int, summary *resul
 			if err := update("组别预检"); err != nil {
 				return err
 			}
-			sample := result.Sample{
+			sample := measurement.Sample{
 				Case:    s.Case,
 				Round:   round,
 				Group:   group,
@@ -270,20 +273,44 @@ func (r *measurementRun) measureCase(ctx context.Context, id int, summary *resul
 			}
 			err := r.session.Measure(ctx, &sample, update)
 			sample.Finished = time.Now()
-			if err != nil {
-				sample.Error = err.Error()
+			if err == nil && sample.InvalidReason == "" {
+				sample.Metrics, err = m.Description.Normalize(sample.Metrics, false)
+				if err == nil && len(sample.Diagnostics) > 0 {
+					sample.Diagnostics, err = m.Description.Normalize(sample.Diagnostics, true)
+				}
+			}
+			if err == nil && sample.InvalidReason == "" {
+				for _, definition := range m.Description.Definitions {
+					if definition.Diagnostic || definition.Key.Series != "" && !measurement.SeriesPresent(sample.Metrics, definition.Key.Program, definition.Key.Series) {
+						continue
+					}
+					if _, exists := sample.Metrics[definition.Key.String()]; !exists {
+						sample.Missing = append(sample.Missing, measurement.Absence{
+							Key:    definition.Key,
+							Reason: "工具输出未提供该指标；该指标不参与本轮配对",
+						})
+					}
+				}
+			}
+
+			if err != nil || sample.InvalidReason != "" {
+				if err != nil {
+					sample.Error = err.Error()
+				}
+				sample.Metrics = nil
+				sample.Diagnostics = nil
 			}
 			if i == 0 {
 				first = sample
 			} else if err == nil && first.InvalidReason == "" && sample.InvalidReason == "" {
 				var compareErr error
-				diffs, compareErr = result.Compare(first, sample)
+				diffs, compareErr = measurement.Compare(first, sample, m.Description)
 				if compareErr != nil {
 					sample.InvalidReason = compareErr.Error()
 				}
 			}
 			summary.Samples = append(summary.Samples, sample)
-			saveErr := result.Append(journal, sample)
+			saveErr := measurement.Append(journal, sample)
 			if err != nil || saveErr != nil {
 				return errors.Join(err, saveErr)
 			}

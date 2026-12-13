@@ -61,25 +61,35 @@ func Inventory(ctx context.Context, work string) (map[string]string, map[string]
 		hardware["工作盘设备链"] = CommandOutput(ctx, "lsblk", "-s", "-b", "-r", "-n", "-o", "NAME,TYPE,SIZE,MODEL", disk)
 	}
 	var adapters []string
-	devices, _ := filepath.Glob("/sys/class/net/*/device")
-	for _, dev := range devices {
-		bus, err := filepath.EvalSymlinks(dev)
-		if err != nil {
+	interfaces, _ := filepath.Glob("/sys/class/net/*")
+	for _, device := range interfaces {
+		name := filepath.Base(device)
+		if name == "lo" {
 			continue
 		}
-		name := filepath.Base(filepath.Dir(dev))
-		pci := filepath.Base(bus)
-		model := CommandOutput(ctx, "lspci", "-D", "-s", pci)
-		_, desc, ok := strings.Cut(model, ": ")
-		if !ok || strings.HasPrefix(model, "未获取") {
-			vendor, _ := os.ReadFile(filepath.Join(dev, "vendor"))
-			id, _ := os.ReadFile(filepath.Join(dev, "device"))
-			desc = "型号未记录"
-			if len(vendor) > 0 && len(id) > 0 {
-				desc += "（PCI " + strings.TrimSpace(string(vendor)) + ":" + strings.TrimSpace(string(id)) + "）"
-			}
+		if _, err := os.Stat(filepath.Join(device, "ifindex")); err != nil {
+			continue
 		}
-		adapters = append(adapters, name+" "+strings.TrimSpace(desc))
+		parts := []string{name}
+		bus, err := filepath.EvalSymlinks(filepath.Join(device, "device"))
+		if err == nil {
+			model := CommandOutput(ctx, "lspci", "-D", "-s", filepath.Base(bus))
+			if _, description, ok := strings.Cut(model, ": "); ok && !strings.HasPrefix(model, "未获取") {
+				parts = append(parts, strings.TrimSpace(description))
+			} else {
+				vendor, _ := os.ReadFile(filepath.Join(device, "device", "vendor"))
+				id, _ := os.ReadFile(filepath.Join(device, "device", "device"))
+				if len(vendor) > 0 && len(id) > 0 {
+					parts = append(parts, "PCI "+strings.TrimSpace(string(vendor))+":"+strings.TrimSpace(string(id)))
+				}
+			}
+		} else if path, err := filepath.EvalSymlinks(device); err == nil && strings.Contains(path, "/virtual/net/") {
+			parts = append(parts, "虚拟网卡")
+		}
+		if mtu, err := os.ReadFile(filepath.Join(device, "mtu")); err == nil {
+			parts = append(parts, "MTU "+strings.TrimSpace(string(mtu)))
+		}
+		adapters = append(adapters, strings.Join(parts, "，"))
 	}
 	hardware["网卡"] = strings.Join(adapters, "；")
 	// systemd-detect-virt returns exit status 1 for bare metal.
@@ -104,9 +114,9 @@ func Inventory(ctx context.Context, work string) (map[string]string, map[string]
 		}
 	}
 	software := map[string]string{
-		"Linux":            string(osRelease),
-		"内核与架构":            CommandOutput(ctx, "uname", "-srmo"),
-		"工作盘挂载":            CommandOutput(ctx, "findmnt", "-T", work, "-o", "TARGET,SOURCE,FSTYPE,OPTIONS"),
+		"Linux":         string(osRelease),
+		"内核与架构":         CommandOutput(ctx, "uname", "-srmo"),
+		"工作盘挂载":         CommandOutput(ctx, "findmnt", "-T", work, "-o", "TARGET,SOURCE,FSTYPE,OPTIONS"),
 		"sys-benchmark": version,
 	}
 	return hardware, software

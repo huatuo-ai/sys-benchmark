@@ -23,13 +23,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/command"
-	"github.com/huatuo-ai/sys-benchmark/internal/container"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/execution"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
-func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) error {
+func recoverRun(ctx context.Context, dir string) error {
 	if dir == "" {
 		return nil
 	}
@@ -44,25 +43,18 @@ func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) 
 	if previous.State == "running" {
 		return fmt.Errorf("previous worker still active at %s", dir)
 	}
-	var m result.Manifest
-	if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+	var m measurement.Manifest
+	if err = readManifest(dir, &m); err != nil {
 		return err
 	}
 	if m.ID != previous.ID {
 		return errors.New("mismatched previous manifest")
 	}
-	scenario, ok := scenarios[m.Plan.Name]
-	if !ok {
-		return fmt.Errorf("unknown scenario in archive: %s", m.Plan.Name)
-	}
 	if m.Directory != "" && m.Directory != dir {
 		return fmt.Errorf("copied archive cannot recover original resources")
 	}
-	rec := &result.Recorder{Dir: dir, Manifest: &m}
-	err = errors.Join(command.Cleanup(ctx, rec), container.Cleanup(ctx, rec))
-	if scenario.Cleanup != nil {
-		err = errors.Join(err, scenario.Cleanup(ctx, &m))
-	}
+	rec := &measurement.Archive{Dir: dir, Manifest: &m}
+	err = errors.Join(execution.Cleanup(ctx, rec), execution.CleanupContainers(ctx, rec), cleanupData(ctx, &m))
 	if err != nil {
 		return fmt.Errorf("recover previous run %s: %w", dir, err)
 	}
@@ -71,14 +63,14 @@ func recoverRun(ctx context.Context, dir string, scenarios map[string]Scenario) 
 	}
 	previous.Cleanup = "已恢复清理"
 	previous.Updated = time.Now()
-	return result.Save(filepath.Join(dir, "status.json"), &previous)
+	return measurement.Save(filepath.Join(dir, "status.json"), &previous)
 }
 
 // Reconstruct completed pairs after a worker was terminated between samples.
-func restoreReport(dir string, m *result.Manifest, status *Status) error {
+func restoreReport(dir string, m *measurement.Manifest, status *Status) error {
 	s, err := initialMeasurements(dir, m, true)
 	if errors.Is(err, os.ErrNotExist) {
-		s = &result.Summary{
+		s = &measurement.Summary{
 			Schema: m.Schema,
 			ID:     m.ID,
 		}
@@ -91,7 +83,7 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 	} else {
 		s.Error = strings.TrimSpace("执行进程在「" + status.Phase + "」阶段中断 " + s.Error)
 	}
-	ledger, err := result.LoadRetests(dir, m)
+	ledger, err := measurement.LoadRetests(dir, m)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -111,29 +103,29 @@ func restoreReport(dir string, m *result.Manifest, status *Status) error {
 	}
 	status.Skipped = len(m.Skipped)
 	status.Error = s.Error
-	if err = result.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
+	if err = measurement.Save(filepath.Join(dir, "manifest.json"), m); err != nil {
 		return err
 	}
-	if err = result.Save(filepath.Join(dir, "result.json"), s); err != nil {
+	if err = measurement.Save(filepath.Join(dir, "result.json"), s); err != nil {
 		return err
 	}
 	if m.Plan.Retest != nil || ledger != nil {
 		return nil
 	}
-	return impact.Save(dir, dir, nil, m, s)
+	return document.Export(&measurement.Archive{Dir: dir, Manifest: m, Summary: s}, dir, nil)
 }
 
 // A started attempt consumes its number even if its worker dies between arms.
-func recoverAttempts(dir string, m *result.Manifest, l *result.RetestLog) error {
+func recoverAttempts(dir string, m *measurement.Manifest, l *measurement.RetestLog) error {
 	for i := range l.Cases {
 		c := &l.Cases[i]
 		if c.State(l.Policy.MaxRounds) != "running" {
 			continue
 		}
 		a := &c.Attempts[len(c.Attempts)-1]
-		batch, err := result.ReplayPairs(filepath.Join(dir, a.Raw, "samples.jsonl"), m.Schema, m.ID, true)
+		batch, err := measurement.ReplayPairs(filepath.Join(dir, a.Raw, "samples.jsonl"), m, a.Schema == 0 && m.InitialSchema != 0, true)
 		if errors.Is(err, os.ErrNotExist) {
-			batch = &result.Summary{}
+			batch = &measurement.Summary{}
 		} else if err != nil {
 			return err
 		}

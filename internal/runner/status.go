@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
 type Status struct {
@@ -74,11 +74,15 @@ func identity(pid int) (bootID, ticks string, err error) {
 }
 
 func ReadStatus(dir string) (Status, error) {
+	return readStatus(dir, filepath.Base(dir))
+}
+
+func readStatus(dir, id string) (Status, error) {
 	var s Status
-	if err := result.Load(filepath.Join(dir, "status.json"), &s); err != nil {
+	if err := measurement.Load(filepath.Join(dir, "status.json"), &s); err != nil {
 		return s, err
 	}
-	if s.ID != filepath.Base(dir) {
+	if s.ID != id {
 		return s, fmt.Errorf("status ID does not match %s", dir)
 	}
 	if s.State == "running" {

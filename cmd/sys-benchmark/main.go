@@ -26,15 +26,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/cpu"
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/metrics"
-	"github.com/huatuo-ai/sys-benchmark/internal/benchmarks/storage"
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/document"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 	"github.com/huatuo-ai/sys-benchmark/internal/runner"
-	"github.com/huatuo-ai/sys-benchmark/workloads/fio"
-	"github.com/huatuo-ai/sys-benchmark/workloads/redis"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool"
 )
 
 const usage = `sys-benchmark run <benchmark> [--config <file>] [--charts <file>]
@@ -44,9 +40,7 @@ sys-benchmark retest <run-id> [--list | --ids 318,387] [--wait]
 sys-benchmark render <run-id> --output <dir> [--partial]
 sys-benchmark load <elasticsearch|etcd|flink|ray|nats> --help
 
-benchmark: iotracing, metrics.scrape, cpu.scheduler, cpu.profiler,
-cpu.profiler.elasticsearch, cpu.profiler.etcd, cpu.profiler.flink,
-cpu.profiler.ray, cpu.profiler.nats
+benchmark: 配置文件 benchmarks 中的实验名称
 
 --config 默认读取当前目录 bench.yaml。run 在后台执行，status 查询进度或离线输出报告。`
 
@@ -54,40 +48,13 @@ func run(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "load" {
 		return load(ctx, args[1:])
 	}
-	scenarios := map[string]runner.Scenario{
-		"metrics.scrape": {
-			Defaults:  metrics.Defaults(),
-			Cleanup:   redis.Cleanup,
-			Baseline:  "运行相同 bamai 与 Redis 负载，无主动抓取",
-			Candidate: "正式窗口定频抓取 bamai /metrics",
-			Validate:  metrics.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &metrics.Session{Recorder: r} },
-		},
-		"iotracing": {
-			Defaults:  storage.Defaults(),
-			Baseline:  "只运行 fio，轮号作为随机种子",
-			Candidate: "独立 iotracing 就绪后运行相同 fio 负载",
-			Validate:  storage.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &storage.Session{Recorder: r} },
-			Cleanup:   fio.Cleanup,
-		},
-	}
-	for _, plan := range cpu.Plans() {
-		scenarios[plan.Name] = runner.Scenario{
-			Defaults:  plan,
-			Baseline:  "相同业务与压测，无 factor",
-			Candidate: "所有已配置 factor 就绪后执行相同负载",
-			Validate:  cpu.Validate,
-			Open:      func(r *result.Recorder) runner.Session { return &cpu.Session{Recorder: r} },
-		}
-	}
 
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Println(usage)
 		return nil
 	}
 	if args[0] == "_worker" && len(args) >= 2 {
-		return runner.Worker(ctx, args[1], scenarios, args[2:])
+		return runner.Worker(ctx, args[1], args[2:])
 	}
 	if args[0] != "run" && args[0] != "status" && args[0] != "retest" && args[0] != "render" {
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
@@ -104,27 +71,20 @@ func run(ctx context.Context, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: sys-benchmark run <benchmark>")
 		}
-		scenario, ok := scenarios[args[1]]
-		if !ok {
-			return fmt.Errorf("unknown scenario %q", args[1])
-		}
-		plan, err := cfg.Resolve(scenario.Defaults)
+		plan, err := runner.Resolve(cfg, args[1])
 		if err != nil {
-			return err
-		}
-		if err = scenario.Validate(plan); err != nil {
 			return err
 		}
 		_, requested, err := chartOptions(args[2:], false)
 		if err != nil {
 			return err
 		}
-		snapshot, err := impact.ResolveCharts(&plan, requested)
+		snapshot, err := document.ResolveCharts(&plan, requested, tool.Describe(plan))
 		if err != nil {
 			return err
 		}
 
-		dir, err := runner.Start(ctx, plan, scenarios, snapshot)
+		dir, err := runner.Start(ctx, plan, snapshot)
 		if err != nil {
 			return err
 		}
@@ -139,7 +99,7 @@ func run(ctx context.Context, args []string) error {
 		roots = append(roots, cfg.Environment.ResultsDir)
 	}
 	if args[0] == "retest" || args[0] == "render" {
-		return archiveCommand(ctx, args, roots, scenarios)
+		return archiveCommand(ctx, args, roots)
 	}
 	var id string
 	offline := len(args) >= 3 && args[1] == "--impact-report"
@@ -164,14 +124,14 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		m, s, err := runner.Measurements(archiveDir, false)
+		archive, err := runner.Measurements(archiveDir, false)
 		if err != nil {
 			return err
 		}
 		if output != "" {
-			return impact.Save(archiveDir, output, requested, m, s)
+			return document.Export(archive, output, requested)
 		}
-		return impact.Render(archiveDir, os.Stdout, m, s)
+		return document.Write(os.Stdout, archive)
 	}
 	dir, s, err := runner.FindInRoots(roots, id)
 	if err != nil {
@@ -196,8 +156,8 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("失败原因", s.Error)
 	}
 	fmt.Println("日志", filepath.Join(dir, "worker.log"))
-	if _, err = os.Stat(filepath.Join(dir, result.RetestFile)); err == nil {
-		fmt.Println("复核记录", filepath.Join(dir, result.RetestFile))
+	if _, err = os.Stat(filepath.Join(dir, measurement.RetestFile)); err == nil {
+		fmt.Println("复核记录", filepath.Join(dir, measurement.RetestFile))
 	}
 	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil && s.State == "completed" {
 		fmt.Println("报告", filepath.Join(dir, "report.md"))

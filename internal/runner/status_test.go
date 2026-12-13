@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
 func TestFind(t *testing.T) {
@@ -43,7 +43,7 @@ func TestFind(t *testing.T) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := result.Save(filepath.Join(dir, "status.json"), s); err != nil {
+		if err := measurement.Save(filepath.Join(dir, "status.json"), s); err != nil {
 			t.Fatal(err)
 		}
 	}

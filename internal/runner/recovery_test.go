@@ -21,39 +21,46 @@ import (
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
 func TestRestoreReport(t *testing.T) {
 	dir := t.TempDir()
-	m := result.Manifest{
-		Schema:  1,
+	m := measurement.Manifest{
+		Schema:  measurement.SchemaVersion,
 		ID:      filepath.Base(dir),
 		Started: time.Now(),
 		Plan: config.Plan{
 			Name:   "iotracing",
+			Method: config.MethodFio,
+			Tools:  map[string]config.ToolIdentity{"fio": {Kind: config.ToolFio, AdapterVersion: 1}},
 			Rounds: 3,
 		},
 	}
+	m.Description = &measurement.Description{Version: 1, Layout: "fio", Title: "I/O recovery", Definitions: []measurement.Definition{{Key: measurement.MetricKey{Program: "fio", ID: "iops", Series: "read"}, RawName: "read IOPS", Selector: "iops", Label: "IOPS", Unit: "IOPS", Meaning: "completed I/O per second", Direction: "higher"}}}
 	log := filepath.Join(dir, "samples.jsonl")
-	for _, s := range []result.Sample{
+	for _, s := range []measurement.Sample{
 		{
+			Case:    1,
 			Round:   1,
 			Group:   "baseline",
-			Metrics: map[string]float64{"IOPS": 10},
+			Metrics: map[string]float64{"read IOPS": 10},
 		},
 		{
+			Case:    1,
 			Round:   1,
 			Group:   "candidate",
-			Metrics: map[string]float64{"IOPS": 9},
+			Metrics: map[string]float64{"read IOPS": 9},
 		},
 		{
+			Case:    1,
 			Round:   2,
 			Group:   "candidate",
-			Metrics: map[string]float64{"IOPS": 12},
+			Metrics: map[string]float64{"read IOPS": 12},
 		},
 	} {
-		if err := result.Append(log, s); err != nil {
+		s.Metrics, _ = m.Description.Normalize(s.Metrics, false)
+		if err := measurement.Append(log, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,8 +71,8 @@ func TestRestoreReport(t *testing.T) {
 	if err := restoreReport(dir, &m, &s); err != nil {
 		t.Fatal(err)
 	}
-	var summary result.Summary
-	if err := result.Load(filepath.Join(dir, "result.json"), &summary); err != nil {
+	var summary measurement.Summary
+	if err := measurement.Load(filepath.Join(dir, "result.json"), &summary); err != nil {
 		t.Fatal(err)
 	}
 	if s.ValidPairs != 1 || len(summary.Samples) != 3 || summary.Differences[0].Delta != -1 || summary.Error == "" {
@@ -78,11 +85,13 @@ func TestRestoreReport(t *testing.T) {
 
 func TestRecoverMatrixBetweenGroups(t *testing.T) {
 	dir := t.TempDir()
-	m := result.Manifest{
+	m := measurement.Manifest{
 		ID:     filepath.Base(dir),
-		Schema: result.SchemaVersion,
+		Schema: measurement.SchemaVersion,
 		Plan: config.Plan{
 			Name:   "iotracing",
+			Method: config.MethodFio,
+			Tools:  map[string]config.ToolIdentity{"fio": {Kind: config.ToolFio, AdapterVersion: 1}},
 			Rounds: 1,
 			Cases: []config.IOCase{
 				{
@@ -100,7 +109,12 @@ func TestRecoverMatrixBetweenGroups(t *testing.T) {
 			},
 		},
 	}
-	for _, s := range []result.Sample{
+	m.Description = &measurement.Description{Version: 1, Layout: "fio", Title: "I/O recovery", Definitions: []measurement.Definition{
+		{Key: measurement.MetricKey{Program: "fio", ID: "iops", Series: "read"}, RawName: "read IOPS", Selector: "iops", Label: "IOPS", Unit: "IOPS", Meaning: "completed I/O per second", Direction: "higher"},
+		{Key: measurement.MetricKey{Program: "fio", ID: "iops", Series: "write"}, RawName: "write IOPS", Selector: "iops", Label: "IOPS", Unit: "IOPS", Meaning: "completed I/O per second", Direction: "higher"},
+	}}
+
+	for _, s := range []measurement.Sample{
 		{
 			Case:    1,
 			Round:   1,
@@ -120,7 +134,8 @@ func TestRecoverMatrixBetweenGroups(t *testing.T) {
 			Metrics: map[string]float64{"write IOPS": 20},
 		},
 	} {
-		if err := result.Append(filepath.Join(dir, "samples.jsonl"), s); err != nil {
+		s.Metrics, _ = m.Description.Normalize(s.Metrics, false)
+		if err := measurement.Append(filepath.Join(dir, "samples.jsonl"), s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,8 +147,8 @@ func TestRecoverMatrixBetweenGroups(t *testing.T) {
 	if err := restoreReport(dir, &m, &status); err != nil {
 		t.Fatal(err)
 	}
-	var summary result.Summary
-	if err := result.Load(filepath.Join(dir, "result.json"), &summary); err != nil {
+	var summary measurement.Summary
+	if err := measurement.Load(filepath.Join(dir, "result.json"), &summary); err != nil {
 		t.Fatal(err)
 	}
 	if status.Completed != 1 || status.ValidPairs != 1 || len(summary.Differences) != 1 || summary.Differences[0].Case != 1 {

@@ -23,26 +23,33 @@ import (
 	"strconv"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
-	"github.com/huatuo-ai/sys-benchmark/internal/impact"
-	"github.com/huatuo-ai/sys-benchmark/internal/result"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
-func saveLedger(dir string, l *result.RetestLog) error {
-	path := filepath.Join(dir, result.RetestFile)
+func saveLedger(dir string, l *measurement.RetestLog) error {
+	path := filepath.Join(dir, measurement.RetestFile)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return result.Save(path, l)
+	return measurement.Save(path, l)
 }
 
-// InspectRetests also previews the queue for a completed pre-retest archive.
+func ListRetests(dir string) (*measurement.RetestLog, error) {
+	var m measurement.Manifest
+	if err := readManifest(dir, &m); err != nil {
+		return nil, err
+	}
+	return inspectRetests(dir, &m)
+}
+
+// inspectRetests also previews the queue for a completed pre-retest archive.
 // Listing never initializes a ledger or changes the published measurements.
-func InspectRetests(dir string, m *result.Manifest) (*result.RetestLog, error) {
-	ledger, err := result.LoadRetests(dir, m)
+func inspectRetests(dir string, m *measurement.Manifest) (*measurement.RetestLog, error) {
+	ledger, err := measurement.LoadRetests(dir, m)
 	if !errors.Is(err, os.ErrNotExist) {
 		return ledger, err
 	}
-	status, err := ReadStatus(dir)
+	status, err := readStatus(dir, m.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,34 +77,30 @@ func InspectRetests(dir string, m *result.Manifest) (*result.RetestLog, error) {
 	if m.Plan.Retest != nil {
 		policy = *m.Plan.Retest
 	}
-	return impact.PlanRetests(m, s, policy)
+	return measurement.PlanRetests(m, s, policy)
 }
 
-func Resume(ctx context.Context, dir string, scenarios map[string]Scenario, ids []int, wait bool) error {
-	var m result.Manifest
-	if err := result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+func Resume(ctx context.Context, dir string, ids []int, wait bool) error {
+	var m measurement.Manifest
+	if err := readManifest(dir, &m); err != nil {
 		return err
 	}
 	if m.Directory != dir || filepath.Join(m.Plan.Environment.ResultsDir, m.ID) != dir {
 		return fmt.Errorf("retest requires the original run directory")
 	}
-	lock, err := acquireHost(ctx, m.Plan.Environment.ResultsDir, scenarios)
+	lock, err := acquireHost(ctx, m.Plan.Environment.ResultsDir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	// Reload after recovery: it may have resolved a previously running attempt.
-	if err = result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
+	if err = readManifest(dir, &m); err != nil {
 		return err
 	}
-	scenario, ok := scenarios[m.Plan.Name]
-	if !ok {
-		return fmt.Errorf("unknown scenario %q", m.Plan.Name)
-	}
-	if err = scenario.Validate(m.Plan); err != nil {
+	if err = validatePlan(m.Plan); err != nil {
 		return err
 	}
-	ledger, err := InspectRetests(dir, &m)
+	ledger, err := inspectRetests(dir, &m)
 	if err != nil {
 		return err
 	}
@@ -127,7 +130,7 @@ func Resume(ctx context.Context, dir string, scenarios map[string]Scenario, ids 
 			}
 		}
 		if len(args) == 0 && !ledger.Complete() {
-			return fmt.Errorf("复测次数已耗尽，详见 %s", result.RetestFile)
+			return fmt.Errorf("复测次数已耗尽，详见 %s", measurement.RetestFile)
 		}
 	}
 	if len(args) == 0 {
@@ -142,7 +145,7 @@ func Resume(ctx context.Context, dir string, scenarios map[string]Scenario, ids 
 			return nil
 		}
 	}
-	if _, err = os.Stat(filepath.Join(dir, result.RetestFile)); errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(filepath.Join(dir, measurement.RetestFile)); errors.Is(err, os.ErrNotExist) {
 		if err = saveLedger(dir, ledger); err != nil {
 			return err
 		}
@@ -161,69 +164,69 @@ func Resume(ctx context.Context, dir string, scenarios map[string]Scenario, ids 
 
 // Measurements reads one consistent snapshot. A missing final summary is rebuilt
 // from the per-sample measurements and the successful attempts in the ledger.
-func Measurements(dir string, partial bool) (*result.Manifest, *result.Summary, error) {
-	var m result.Manifest
-	if err := result.Load(filepath.Join(dir, "manifest.json"), &m); err != nil {
-		return nil, nil, err
+func Measurements(dir string, partial bool) (*measurement.Archive, error) {
+	var m measurement.Manifest
+	if err := readManifest(dir, &m); err != nil {
+		return nil, err
 	}
-	status, err := ReadStatus(dir)
+	status, err := readStatus(dir, m.ID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, err
 	}
 	if err == nil && status.State != "completed" && !partial {
-		return nil, nil, fmt.Errorf("运行状态 %s；诊断导出请使用 --partial", status.State)
+		return nil, fmt.Errorf("运行状态 %s；诊断导出请使用 --partial", status.State)
 	}
-	l, err := result.LoadRetests(dir, &m)
+	l, err := measurement.LoadRetests(dir, &m)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, err
 	}
 	if !partial && status.State == "" && (m.Plan.Retest != nil || l != nil) {
-		return nil, nil, fmt.Errorf("missing archived run status")
+		return nil, fmt.Errorf("missing archived run status")
 	}
 	if m.Plan.Retest != nil && l == nil && !partial {
-		return nil, nil, fmt.Errorf("missing retest ledger")
+		return nil, fmt.Errorf("missing retest ledger")
 	}
 	if l != nil && !l.Complete() && !partial {
-		return nil, nil, fmt.Errorf("复核未全部通过，详见 %s", result.RetestFile)
+		return nil, fmt.Errorf("复核未全部通过，详见 %s", measurement.RetestFile)
 	}
-	var s result.Summary
-	err = result.Load(filepath.Join(dir, "result.json"), &s)
+	var s measurement.Summary
+	err = measurement.ReadSummary(dir, &m, &s)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, err
 	}
-	legacy := m.Plan.Name == "iotracing" && m.Plan.Retest == nil && l == nil
+	legacy := m.InitialSchema != 0 && m.Plan.Method == config.MethodFio && m.Plan.Retest == nil && l == nil
 	if err != nil || legacy || (partial && l != nil) {
 		rebuilt, err := initialMeasurements(dir, &m, partial)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if l != nil {
 			if err := mergeAccepted(dir, &m, rebuilt, l); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		s = *rebuilt
 	}
 	s.Retest = l
 	if s.Error != "" && !partial && (status.State != "" || m.Plan.Retest != nil || l != nil) {
-		return nil, nil, fmt.Errorf("运行失败: %s", s.Error)
+		return nil, fmt.Errorf("运行失败: %s", s.Error)
 	}
 	if partial {
 		s.Error = "诊断导出（部分数据） " + status.Error
 	}
-	return &m, &s, nil
+	return &measurement.Archive{Dir: dir, Manifest: &m, Summary: &s}, nil
 }
 
 // Finish the attempt only after all available sample records are durable.
-func finishAttempt(m *result.Manifest, l *result.RetestLog, id int, a *result.Attempt, batch *result.Summary, measurementErr error) error {
-	issues, err := impact.ReviewCase(&m.Plan, l.Policy, id, batch.Differences)
+func finishAttempt(m *measurement.Manifest, l *measurement.RetestLog, id int, a *measurement.Attempt, batch *measurement.Summary, measurementErr error) error {
+	issues, err := measurement.ReviewCase(m, l.Policy, id, batch.Differences)
 	if err != nil {
 		return err
 	}
 	a.ValidPairs = batch.ValidPairs
 	a.Issues = issues
 	if measurementErr != nil {
-		a.Issues = append(a.Issues, result.Deviation{
+		a.Issues = append(a.Issues, measurement.Deviation{
 			Rule:   "execution",
 			Detail: measurementErr.Error(),
 		})
