@@ -3,3 +3,4 @@
 /bench.yaml
 /docs/*
 !/docs/retest.md
+!/docs/usage.md
