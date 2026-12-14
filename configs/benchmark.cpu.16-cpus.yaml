@@ -1,5 +1,5 @@
 # CPU profiling sweep for a 16-CPU host.
-# Timing follows benchmark.iotracing.16-cpus.yaml; CPU roles are isolated here.
+# Timing follows benchmark.storage.iotracing.16-cpus.yaml; CPU roles are isolated here.
 # Example logical CPU IDs: Redis 2, memtier 8; other business servers 2-7,
 # loadgens 8-11, Flink JobManager 12-13, native factors 14-15; 0-1 unassigned.
 # Remap ALL cpus fields for the host's allowed CPUs, NUMA nodes and SMT siblings.

@@ -17,7 +17,7 @@ Build from the repository root and copy the minimal I/O test configuration:
 
 ```bash
 make build
-cp -n configs/benchmark.iotracing.mini.yaml bench.yaml
+cp -n configs/benchmark.storage.iotracing.mini.yaml bench.yaml
 ```
 
 Update `environment.huatuo_dir`, `environment.work_dir`, and each program's `cpus`
