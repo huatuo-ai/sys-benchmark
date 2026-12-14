@@ -59,7 +59,7 @@ benchmarks:
     - --test-time={phase_seconds}
     - --print-percentiles=99
     - --json-out-file=/results/memtier.json
-  - name: scheduler-observer
+  - name: huatuo-scheduler-observer
     cpus: '14-15'
     load: factor
     tool: '{huatuo_dir}/bin/huatuo-bamai'
