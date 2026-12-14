@@ -1,0 +1,43 @@
+# Scheduler observation on schbench for a 16-CPU host.
+# Example logical CPU IDs: schbench 2-5, observer 14-15.
+# Remap cpus for the host's allowed CPUs, NUMA nodes and SMT siblings.
+# Keep the observer on separate physical cores from schbench.
+# 3 worker counts x 4 observer configurations x 3 rounds = 36 initial pairs.
+environment:
+  huatuo_dir: /opt/huatuo
+  work_dir: /mnt/benchmark
+defaults:
+  rounds: 3
+  order: swap_each_round
+  warmup: 2s
+  duration: 15s
+benchmarks:
+- name: cpu.scheduler.schbench
+  programs:
+  - name: schbench
+    cpus: '2-5'
+    load: loadgen
+    tool: schbench
+    args:
+    - --message-threads=1
+    - --runtime={phase_seconds}
+    # The runner starts a separate warmup phase before each measurement.
+    - --warmuptime=0
+    - --json=-
+    matrix:
+      --threads: ['2', '4', '8']
+  - name: huatuo-scheduler-observer
+    cpus: '14-15'
+    load: factor
+    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    args:
+    - --config-dir={runtime_dir}
+    - --bpf-dir={huatuo_dir}/bpf
+    - --tools-bin-dir={huatuo_dir}/bin
+    - --region=benchmark
+    - --disable-storage
+    matrix:
+    - --config: ['scheduler-sched-tick.conf', 'scheduler-runqlat.conf']
+      --disable-kubelet: ['true']
+    - --config: ['scheduler-sched-blame.conf', 'scheduler-combined.conf']
+      --disable-kubelet: ['false']
