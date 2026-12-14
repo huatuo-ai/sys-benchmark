@@ -24,10 +24,10 @@ storage_tmp=$(mktemp -d)
 printf '验收目录 %s\n' "${storage_tmp}"
 source "$(dirname "$0")/lib.sh"
 cd "${storage_tmp}"
-jq -n --arg h "${HUATUO_DIR}" --arg w "${BENCHMARK_WORK_DIR}" --arg r "${storage_tmp}/runs" --arg mode "${BENCHMARK_STORAGE_MODE:-}" '{
-  environment:{huatuo_dir:$h, work_dir:$w, results_dir:$r},
+jq -n --arg h "${HUATUO_DIR}" --arg w "${BENCHMARK_WORK_DIR}" --arg out "${storage_tmp}" --arg mode "${BENCHMARK_STORAGE_MODE:-}" '{
+  environment:{huatuo_dir:$h, work_dir:$out},
   defaults:{rounds:2, warmup:"0s", duration:"2s",order:"swap_each_round"},
-  scenarios:[{name:"iotracing",matrix:{"--rw":["randread","write"],"--iodepth":[16],"--bs":["4k","16k"],"--numjobs":[1]}}]
+  scenarios:[{name:"iotracing",args:["--ioengine=libaio","--direct=1",("--directory="+$w+"/{fio_dir}")],matrix:{"--rw":["randread","write"],"--iodepth":[16],"--bs":["4k","16k"],"--numjobs":[1]}}]
 } | if $mode == "" then . else .scenarios[0].storage_mode = $mode end' >bench.yaml
 "${benchmark_bin}" run iotracing
 for storage_dir in "${storage_tmp}"/runs/*; do

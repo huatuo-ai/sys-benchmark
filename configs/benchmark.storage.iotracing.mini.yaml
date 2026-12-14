@@ -16,7 +16,7 @@ benchmarks:
     - --name=huatuo-benchmark
     - --ioengine=libaio
     - --direct=1
-    - --directory={fio_dir}
+    - --directory=/mnt/nvme1/{fio_dir}
     - --size={fio_job_bytes}
     - --filename_format=job.$jobnum
     - --allow_file_create=0

@@ -1,7 +1,7 @@
 # Full 400-combination iotracing sweep on the process's available CPUs.
 environment:
   huatuo_dir: /opt/huatuo
-  work_dir: /mnt/benchmark
+  work_dir: /mnt/benchmark  # Run artifacts
 benchmarks:
 - name: iotracing
   rounds: 2
@@ -16,7 +16,7 @@ benchmarks:
     - --name=huatuo-benchmark
     - --ioengine=libaio
     - --direct=1
-    - --directory={fio_dir}
+    - --directory=/mnt/nvme1/{fio_dir}
     - --size={fio_job_bytes}
     - --filename_format=job.$jobnum
     - --allow_file_create=0

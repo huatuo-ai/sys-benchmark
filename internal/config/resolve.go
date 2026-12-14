@@ -114,7 +114,10 @@ func (p *Plan) resolvePrograms() error {
 // FioArgs preserves legacy fio configuration while producing a complete argv.
 func FioArgs(plan Plan, dir, output, cpu string, round int) []string {
 	args := append([]string{"--name=huatuo-benchmark"}, plan.Args...)
-	return append(args, "--directory="+dir, "--size={fio_job_bytes}", "--filename_format=job.$jobnum", "--cpus_allowed_policy=split", "--allow_file_create=0", "--cpus_allowed="+cpu, "--group_reporting", "--randrepeat=1", "--randseed="+strconv.Itoa(round), "--time_based", fmt.Sprintf("--ramp_time=%ds", int64(plan.Warmup/time.Second)), fmt.Sprintf("--runtime=%ds", int64(plan.Duration/time.Second)), "--output-format=json", "--output="+output)
+	if _, ok := Option(args, "--directory"); !ok {
+		args = append(args, "--directory="+dir)
+	}
+	return append(args, "--size={fio_job_bytes}", "--filename_format=job.$jobnum", "--cpus_allowed_policy=split", "--allow_file_create=0", "--cpus_allowed="+cpu, "--group_reporting", "--randrepeat=1", "--randseed="+strconv.Itoa(round), "--time_based", fmt.Sprintf("--ramp_time=%ds", int64(plan.Warmup/time.Second)), fmt.Sprintf("--runtime=%ds", int64(plan.Duration/time.Second)), "--output-format=json", "--output="+output)
 }
 
 // RestoreLegacyPrograms supplies the program definitions implicit in early archives.

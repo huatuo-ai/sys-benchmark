@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
@@ -36,8 +37,18 @@ func Cleanup(ctx context.Context, m *measurement.Manifest) error {
 	if root == "" {
 		return nil
 	}
-	modern := filepath.Join(m.Directory, "runtime", "fio")
-	if !filepath.IsLocal(m.ID) || filepath.Base(m.ID) != m.ID || (root != filepath.Join(m.Plan.Environment.WorkDir, ".huatuo-benchmark-"+m.ID) && (m.Directory == "" || root != modern)) {
+	if !filepath.IsLocal(m.ID) || filepath.Base(m.ID) != m.ID {
+		return fmt.Errorf("invalid run ID %q", m.ID)
+	}
+	prefix := DirectoryPrefix(m.Plan)
+	external := prefix != ""
+	if external {
+		if !filepath.IsAbs(root) || !filepath.IsAbs(m.Directory) || m.Plan.StorageMode != config.StorageHostFile ||
+			root != filepath.Join(prefix, "fio") {
+			return fmt.Errorf("unexpected recorded fio directory %q", root)
+		}
+	} else if root != filepath.Join(m.Plan.Environment.WorkDir, ".huatuo-benchmark-"+m.ID) &&
+		(m.Directory == "" || root != filepath.Join(m.Directory, "runtime", "fio")) {
 		return fmt.Errorf("unexpected recorded work directory %q", root)
 	}
 
@@ -49,15 +60,37 @@ func Cleanup(ctx context.Context, m *measurement.Manifest) error {
 		return err
 	}
 	if !info.IsDir() {
+		if external {
+			return nil
+		}
 		return fmt.Errorf("invalid private directory %s", root)
+	}
+	if external {
+		owner, err := os.Readlink(filepath.Join(root, ownerLink))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if owner != m.Directory {
+			return nil
+		}
 	}
 
 	switch m.Plan.StorageMode {
 	case config.StorageHostFile:
 		var jobs int
-		for i, c := range m.Plan.Cases {
-			if _, skipped := m.Skipped[i+1]; !skipped {
-				jobs = max(jobs, c.Jobs)
+		if count, ok := m.Resources["fio_pool_jobs"]; ok {
+			jobs, err = strconv.Atoi(count)
+			if err != nil || jobs < 1 {
+				return fmt.Errorf("invalid fio pool size %q in %s", count, m.Directory)
+			}
+		} else {
+			for i, c := range m.Plan.Cases {
+				if _, skipped := m.Skipped[i+1]; !skipped {
+					jobs = max(jobs, c.Jobs)
+				}
 			}
 		}
 		for _, name := range []string{"read", "write"} {
@@ -83,6 +116,14 @@ func Cleanup(ctx context.Context, m *measurement.Manifest) error {
 			}
 		}
 
+		if external {
+			if err := os.Remove(filepath.Join(root, ownerLink)); err != nil {
+				return err
+			}
+			if m.Resources["fio_root_created"] != "true" {
+				return nil
+			}
+		}
 		return os.Remove(root)
 	case "", config.StorageLoop:
 		// Archives predating storage_mode always used a private loop mount.

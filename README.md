@@ -24,6 +24,18 @@ Update `environment.huatuo_dir`, `environment.work_dir`, and each program's `cpu
 in `bench.yaml` to match your host. Other test configurations are available in
 [configs](configs/).
 
+For iotracing, set fio's `--directory` argument to a directory on the test
+disk followed by `/{fio_dir}`. For example, `--directory=/mnt/nvme1/{fio_dir}`
+uses `/mnt/nvme1/fio/read` for reads and `/mnt/nvme1/fio/write` for writes.
+The runner prepares and cleans up these files and detects their device for
+iotracing. Use a new or empty `fio/` subdirectory. Logs and reports go under
+`<work_dir>/runs/<run-id>/`. The existing `--directory={fio_dir}` form uses
+`runtime/fio/` inside the run directory.
+
+The runner also expands `{program_cpus}` from the program's `cpus` setting
+(default: all CPUs allowed for the process), and `{warmup_seconds}` and
+`{duration_seconds}` from the benchmark's `warmup` and `duration`.
+
 Start a test using its name from `benchmarks[].name`, then check its background
 progress:
 

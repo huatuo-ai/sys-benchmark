@@ -24,10 +24,12 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/document"
 	"github.com/huatuo-ai/sys-benchmark/internal/execution"
 	"github.com/huatuo-ai/sys-benchmark/internal/host"
 	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/fio"
 )
 
 func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status, resume []string) error {
@@ -41,7 +43,11 @@ func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status
 		return measurement.Save(filepath.Join(dir, "status.json"), s)
 	}
 	if len(resume) == 0 {
-		m.Hardware, m.Software = host.Inventory(ctx, m.Plan.Environment.WorkDir)
+		diskDir := m.Plan.Environment.WorkDir
+		if prefix := fio.DirectoryPrefix(m.Plan); m.Plan.Method == config.MethodFio && prefix != "" {
+			diskDir = filepath.Join(prefix, "fio")
+		}
+		m.Hardware, m.Software = host.Inventory(ctx, diskDir)
 	}
 	if m.Software == nil {
 		m.Software = make(map[string]string)

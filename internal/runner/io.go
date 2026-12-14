@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,24 +35,31 @@ func validateFio(p config.Plan) error {
 		return fmt.Errorf("loop mode is retired; use host files")
 	}
 	if p.Legacy {
-		return fio.ValidateLegacy(p)
+		if err := fio.ValidateLegacy(p); err != nil {
+			return err
+		}
 	}
 	if p.Duration%time.Second != 0 || p.Warmup%time.Second != 0 {
 		return fmt.Errorf("fio measurement windows require whole seconds")
 	}
+	prefix := fio.DirectoryPrefix(p)
+	if strings.ContainsAny(prefix, "{}:") {
+		return fmt.Errorf("fio --directory requires a single, literal directory prefix: %q", prefix)
+	}
+	directory := filepath.Join(prefix, "{fio_dir}")
 	for _, combination := range p.Combinations {
 		for _, program := range combination.Programs {
 			if program.Load != config.LoadGenerator {
 				continue
 			}
-			for option, expected := range map[string]string{
-				"--size":      "{fio_job_bytes}",
-				"--directory": "{fio_dir}",
-			} {
-				value, ok := config.Option(program.Args, option)
-				if !ok || value != expected {
-					return fmt.Errorf("fio %s must equal %s for paired file preparation", option, expected)
-				}
+			if value, _ := config.Option(program.Args, "--directory"); value != directory {
+				return fmt.Errorf("invalid fio --directory %q: use {fio_dir} or the same /path/{fio_dir} for all cases", value)
+			}
+			if p.Legacy {
+				continue
+			}
+			if size, _ := config.Option(program.Args, "--size"); size != "{fio_job_bytes}" {
+				return fmt.Errorf("fio --size must equal {fio_job_bytes} for paired file preparation")
 			}
 			// These options can redirect I/O away from the files or ranges we prepare.
 			for _, option := range []string{"--filename", "--opendir", "--offset", "--offset_increment", "--offset_align", "--filesize", "--file_append", "--nrfiles", "--unlink", "--unlink_each_loop", "--fill_device", "--fill_fs"} {
@@ -80,7 +88,7 @@ func (s *session) measureIO(ctx context.Context, group *groupRun, phase func(str
 	}
 
 	prep := sample.Preparation
-	variables["fio_dir"] = filepath.Join(variables["runtime_dir"], "fio", prep.Pool)
+	variables["fio_dir"] = s.workspace.DirectoryVariable(prep.Pool)
 	variables["fio_job_bytes"] = strconv.FormatInt(prep.BytesPerJob, 10)
 	var loadgen, factor config.Program
 	for _, program := range p.Combinations[sample.Case-1].Programs {

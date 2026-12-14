@@ -39,6 +39,63 @@ type Workspace struct {
 	pools     map[string]*filePool
 }
 
+const ownerLink = ".sys-benchmark-run"
+
+// DirectoryPrefix returns the target disk selected by the first workload.
+// Validation checks that every case uses the same directory template.
+func DirectoryPrefix(p config.Plan) string {
+	if len(p.Combinations) == 0 {
+		return ""
+	}
+	for _, prog := range p.Combinations[0].Programs {
+		if prog.Load != config.LoadGenerator {
+			continue
+		}
+		dir, _ := config.Option(prog.Args, "--directory")
+		if filepath.IsAbs(dir) && filepath.Base(dir) == "{fio_dir}" {
+			return filepath.Dir(dir)
+		}
+	}
+	return ""
+}
+
+func (w *Workspace) DirectoryVariable(pool string) string {
+	if DirectoryPrefix(w.Archive.Manifest.Plan) != "" {
+		return filepath.Join("fio", pool)
+	}
+	return w.pools[pool].directory
+}
+
+// The link claims the shared path atomically and identifies its owning archive
+// during recovery. An empty directory can be reused after interrupted setup.
+func claimDirectory(root, archive string) (bool, error) {
+	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+		return false, err
+	}
+	err := os.Mkdir(root, 0700)
+	created := err == nil
+	if !created {
+		if !errors.Is(err, os.ErrExist) {
+			return false, err
+		}
+		info, err := os.Lstat(root)
+		if err != nil {
+			return false, err
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("invalid fio directory %s", root)
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return false, err
+		}
+		if len(entries) != 0 {
+			return false, fmt.Errorf("fio directory is not empty: %s", root)
+		}
+	}
+	return created, os.Symlink(archive, filepath.Join(root, ownerLink))
+}
+
 func (w *Workspace) Prepare(ctx context.Context) error {
 	m := w.Archive.Manifest
 	m.Skipped = map[int]string{}
@@ -63,16 +120,30 @@ func (w *Workspace) Prepare(ctx context.Context) error {
 	if maximum == 0 {
 		return nil
 	}
-	w.directory = filepath.Join(w.Archive.Dir, "runtime", "fio")
-	if err := os.MkdirAll(filepath.Dir(w.directory), 0700); err != nil {
-		return err
-	}
-	if err := os.Mkdir(w.directory, 0700); err != nil {
-		return err
+	prefix := DirectoryPrefix(m.Plan)
+	if prefix != "" {
+		w.directory = filepath.Join(prefix, "fio")
+	} else {
+		w.directory = filepath.Join(w.Archive.Dir, "runtime", "fio")
+		if err := os.MkdirAll(filepath.Dir(w.directory), 0700); err != nil {
+			return err
+		}
+		if err := os.Mkdir(w.directory, 0700); err != nil {
+			return err
+		}
 	}
 	m.Resources["private_root"] = w.directory
+	m.Resources["fio_pool_jobs"] = strconv.Itoa(maximum)
+	delete(m.Resources, "fio_root_created")
 	if err := measurement.Save(filepath.Join(w.Archive.Dir, "manifest.json"), m); err != nil {
 		return err
+	}
+	if prefix != "" {
+		created, err := claimDirectory(w.directory, w.Archive.Dir)
+		if err != nil {
+			return err
+		}
+		m.Resources["fio_root_created"] = strconv.FormatBool(created)
 	}
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(w.directory, &fs); err != nil {
@@ -170,7 +241,7 @@ func (w *Workspace) Measure(ctx context.Context, sample *measurement.Sample, pro
 	}
 	required := map[string]string{
 		"--size":                strconv.Itoa(jobFileSize),
-		"--directory":           filepath.Join(w.directory, sample.Preparation.Pool),
+		"--directory":           w.pools[sample.Preparation.Pool].directory,
 		"--output":              filepath.Join(variables["raw_dir"], "fio.json"),
 		"--output-format":       "json",
 		"--randseed":            strconv.Itoa(sample.Round),
