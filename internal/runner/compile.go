@@ -146,6 +146,9 @@ func bindPrograms(plan *config.Plan) error {
 		return fmt.Errorf("benchmark %s requires one loadgen and at least one factor", plan.Name)
 	}
 	switch client.Kind {
+	case config.ToolSchbench:
+		plan.Method = config.MethodApplication
+		plan.Business = "schbench"
 	case config.ToolFio:
 		plan.Method = config.MethodFio
 		plan.Business = ""

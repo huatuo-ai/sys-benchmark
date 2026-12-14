@@ -1,9 +1,10 @@
-# Scheduler observation sweep on Redis for a 16-CPU host.
+# Scheduler observation sweep on Redis and schbench for a 16-CPU host.
 # Same Redis/loadgen settings as benchmark.cpu.16-cpus.yaml.
-# Example logical CPU IDs: Redis 2, memtier 8, scheduler-observer 14-15.
+# Example logical CPU IDs: Redis 2, memtier 8, schbench 2-5, observer 14-15.
 # Remap cpus for the host's allowed CPUs, NUMA nodes and SMT siblings.
 # Keep different roles on different physical cores.
-# 4 combinations, 24 baseline/candidate measurements in total.
+# Redis: 4 combinations. schbench: 3 worker counts x 4 observer configurations.
+# Across both scenarios: 48 initial pairs, 96 measurements before any retests.
 environment:
   huatuo_dir: /opt/huatuo
   work_dir: /mnt/benchmark
@@ -59,7 +60,8 @@ benchmarks:
     - --test-time={phase_seconds}
     - --print-percentiles=99
     - --json-out-file=/results/memtier.json
-  - name: huatuo-scheduler-observer
+  - &scheduler-observer
+    name: huatuo-scheduler-observer
     cpus: '14-15'
     load: factor
     tool: '{huatuo_dir}/bin/huatuo-bamai'
@@ -69,10 +71,23 @@ benchmarks:
     - --tools-bin-dir={huatuo_dir}/bin
     - --region=benchmark
     - --disable-storage
-    - --disable-kubelet
     matrix:
-      --config:
-      - 'scheduler-sched-tick.conf'
-      - 'scheduler-runqlat.conf'
-      - 'scheduler-sched-blame.conf'
-      - 'scheduler-combined.conf'
+    - --config: ['scheduler-sched-tick.conf', 'scheduler-runqlat.conf']
+      --disable-kubelet: ['true']
+    - --config: ['scheduler-sched-blame.conf', 'scheduler-combined.conf']
+      --disable-kubelet: ['false']
+- name: cpu.scheduler.schbench
+  programs:
+  - name: schbench
+    cpus: '2-5'
+    load: loadgen
+    tool: schbench
+    args:
+    - --message-threads=1
+    - --runtime={phase_seconds}
+    # The runner starts a separate warmup phase before each measurement.
+    - --warmuptime=0
+    - --json=-
+    matrix:
+      --threads: ['2', '4', '8']
+  - *scheduler-observer

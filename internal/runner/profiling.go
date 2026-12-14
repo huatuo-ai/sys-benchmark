@@ -46,8 +46,8 @@ func validateProfiling(p config.Plan) error {
 	if p.Duration < 3*time.Second || p.Duration > 24*time.Hour {
 		return fmt.Errorf("CPU measurement duration must be 3s..24h for resource-window coverage")
 	}
-	if definition.kind != "" {
-		if err := tool.ValidateLoad(p, definition.kind, definition.servers); err != nil {
+	if len(definition.servers) > 0 {
+		if err := tool.ValidateLoad(p, p.Business, definition.servers); err != nil {
 			return err
 		}
 	}
@@ -59,6 +59,13 @@ func validateProfiling(p config.Plan) error {
 				servers++
 			case config.LoadGenerator:
 				clients++
+				if p.Business == "schbench" {
+					runtime, _ := config.Option(program.Args, "--runtime")
+					output, _ := config.Option(program.Args, "--json")
+					if program.Tool == "docker" || runtime != "{phase_seconds}" || output != "-" {
+						return fmt.Errorf("schbench requires a native loadgen with --runtime={phase_seconds} and --json=-")
+					}
+				}
 			case config.LoadFactor:
 				kind := p.Tools[program.Name].Kind
 				if kind != config.ToolProfiler && kind != config.ToolBamai {
@@ -72,6 +79,9 @@ func validateProfiling(p config.Plan) error {
 						return fmt.Errorf("scheduler factor %s requires explicit bamai --config", program.Name)
 					}
 					continue
+				}
+				if p.Business == "schbench" {
+					return fmt.Errorf("schbench requires a scheduler observer; it has no persistent server PID for profiling")
 				}
 				language, ok := config.Option(program.Args, "--language")
 				if !ok || language != definition.language {
@@ -100,7 +110,10 @@ func validateProfiling(p config.Plan) error {
 				}
 			}
 		}
-		if definition.kind == "" && (servers != 1 || clients != 1) {
+		if p.Business == "schbench" && (servers != 0 || clients != 1) {
+			return fmt.Errorf("schbench requires one loadgen and no servers")
+		}
+		if p.Business == "redis" && (servers != 1 || clients != 1) {
 			return fmt.Errorf("current Redis CPU adapter requires one server and one memtier loadgen")
 		}
 	}
@@ -123,14 +136,13 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 	sample := group.Sample
 
 	p := s.Manifest.Plan
-	raw, runtimeDir, variables, engine := group.Raw, group.Runtime, group.Variables, group.Executor
+	raw, variables, engine := group.Raw, group.Variables, group.Executor
 
-	for _, program := range p.Programs {
+	for _, program := range p.Combinations[sample.Case-1].Programs {
 		if p.Tools[program.Name].Kind == config.ToolBamai && program.Load == config.LoadFactor {
-			if err = bamai.PrepareScheduler(runtimeDir); err != nil {
+			if _, err = bamai.PrepareScheduler(program.Args, variables); err != nil {
 				return err
 			}
-			break
 		}
 	}
 	evaluation, err := openBusiness(s.Archive, sample, variables, raw, &tool.Load{Services: &execution.Services{

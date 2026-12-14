@@ -19,7 +19,9 @@ import (
 	"debug/elf"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,24 +40,85 @@ import (
 //go:embed configs/*.conf
 var schedulerConfigs embed.FS
 
-func PrepareScheduler(dir string) error {
-	files, err := schedulerConfigs.ReadDir("configs")
+func schedulerConfigPath(args []string, variables map[string]string) (string, error) {
+	file, ok := config.Option(args, "--config")
+	if !ok || file == "" {
+		return "", fmt.Errorf("scheduler requires explicit --config")
+	}
+	file, err := config.Render(file, variables)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
+	if filepath.IsAbs(file) {
+		return file, nil
 	}
-	for _, file := range files {
-		data, err := schedulerConfigs.ReadFile("configs/" + file.Name())
+	dir, ok := config.Option(args, "--config-dir")
+	if !ok || dir == "" {
+		return "", fmt.Errorf("relative bamai --config requires --config-dir")
+	}
+	dir, err = config.Render(dir, variables)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("relative bamai --config requires absolute --config-dir")
+	}
+	return filepath.Join(dir, file), nil
+}
+
+// PrepareScheduler materializes bundled profiles in the run directory. An
+// explicitly configured external file is always owned by the caller.
+func PrepareScheduler(args []string, variables map[string]string) (string, error) {
+	path, err := schedulerConfigPath(args, variables)
+	if err != nil {
+		return "", err
+	}
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if dir != variables["runtime_dir"] {
+		return path, nil
+	}
+	data, err := schedulerConfigs.ReadFile("configs/" + name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	disable, _ := config.Option(args, "--disable-kubelet")
+	if disable == "false" && (name == "scheduler-sched-blame.conf" || name == "scheduler-combined.conf") {
+		settings, err := kubeletSyncConfig(filepath.Join(variables["huatuo_dir"], "conf", "huatuo-bamai.conf"))
 		if err != nil {
-			return err
+			return "", err
 		}
-		if err = os.WriteFile(filepath.Join(dir, file.Name()), data, 0600); err != nil {
-			return err
+		data = append(data, settings...)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return path, os.WriteFile(path, data, 0600)
+}
+
+func kubeletSyncConfig(path string) ([]byte, error) {
+	var settings struct {
+		Pod struct {
+			KubeletSync struct {
+				Mode           string
+				KubeletAddress string `toml:",omitempty"`
+				CredentialFile string `toml:",omitempty"`
+			}
 		}
 	}
-	return nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read node kubelet sync settings: %w", err)
+	}
+	if err := toml.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("read kubelet sync settings from %s: %w", path, err)
+	}
+	if mode := settings.Pod.KubeletSync.Mode; mode == "" || mode == "Disabled" {
+		return nil, fmt.Errorf("sched-blame requires an enabled Pod.KubeletSync.Mode in %s", path)
+	}
+	return toml.Marshal(settings)
 }
 
 type schedulerSnapshot struct {
@@ -75,16 +138,9 @@ func schedulerProof(ctx context.Context, rec *measurement.Archive, process *exec
 		return snapshot, fmt.Errorf("scheduler process identity changed")
 	}
 	args := process.Argv
-	file, ok := config.Option(args, "--config")
-	if !ok {
-		return snapshot, fmt.Errorf("scheduler requires explicit --config")
-	}
-	if !filepath.IsAbs(file) {
-		dir, ok := config.Option(args, "--config-dir")
-		if !ok || !filepath.IsAbs(dir) {
-			return snapshot, fmt.Errorf("relative bamai --config requires absolute --config-dir")
-		}
-		file = filepath.Join(dir, file)
+	file, err := schedulerConfigPath(args, variables)
+	if err != nil {
+		return snapshot, err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -270,9 +326,6 @@ func VerifyScheduler(ctx context.Context, rec *measurement.Archive, process *exe
 // PreflightScheduler verifies the selected configuration and enabled BPF objects
 // before any business service or dataset is created.
 func PreflightScheduler(program config.Program, variables map[string]string) (map[string]string, error) {
-	if err := PrepareScheduler(variables["runtime_dir"]); err != nil {
-		return nil, err
-	}
 	var args []string
 	for _, arg := range program.Args {
 		value, err := config.Render(arg, variables)
@@ -281,16 +334,9 @@ func PreflightScheduler(program config.Program, variables map[string]string) (ma
 		}
 		args = append(args, value)
 	}
-	file, ok := config.Option(args, "--config")
-	if !ok {
-		return nil, fmt.Errorf("scheduler requires --config")
-	}
-	if !filepath.IsAbs(file) {
-		dir, ok := config.Option(args, "--config-dir")
-		if !ok {
-			return nil, fmt.Errorf("scheduler requires --config-dir")
-		}
-		file = filepath.Join(dir, file)
+	file, err := PrepareScheduler(program.Args, variables)
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {

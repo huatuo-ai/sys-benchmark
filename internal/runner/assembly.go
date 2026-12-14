@@ -28,10 +28,10 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/tool/nats"
 	"github.com/huatuo-ai/sys-benchmark/internal/tool/ray"
 	"github.com/huatuo-ai/sys-benchmark/internal/tool/redis"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/schbench"
 )
 
-// business is consumed by the paired experiment, with six real implementations.
-// Prepare returns the complete fixed business process set before warmup/attach.
+// Prepare returns any persistent server processes before warmup and attachment.
 type business interface {
 	Prepare(context.Context) ([]host.Process, error)
 	RunPhase(context.Context, string, time.Duration) (measurement.Reading, error)
@@ -42,7 +42,6 @@ type definition struct {
 	language string
 	symbols  []string
 	servers  []string
-	kind     string
 }
 
 var definitions = map[string]definition{
@@ -50,45 +49,39 @@ var definitions = map[string]definition{
 		language: "c",
 		symbols:  []string{"redis", "processCommand", "processInputBuffer", "aeProcessEvents"},
 	},
+	"schbench": {},
 	"elasticsearch": {
 		language: "java",
-		kind:     "elasticsearch",
 		servers:  []string{"elasticsearch"},
 		symbols:  []string{"org.elasticsearch", "org/elasticsearch", "org.apache.lucene", "org/apache/lucene"},
 	},
 	"etcd": {
 		language: "go",
-		kind:     "etcd",
 		servers:  []string{"etcd"},
 		symbols:  []string{"go.etcd.io/etcd", "etcdserver", "mvcc"},
 	},
 	"flink": {
 		language: "java",
-		kind:     "flink",
 		servers:  []string{"jobmanager", "taskmanager"},
 		symbols:  []string{"org.apache.flink", "org/apache/flink", "StreamTask", "GroupAgg"},
 	},
 	"ray": {
 		language: "python",
-		kind:     "ray",
 		servers:  []string{"ray"},
 		symbols:  []string{"compute", "arithmetic.py"},
 	},
 	"nats": {
 		language: "go",
-		kind:     "nats",
 		servers:  []string{"nats"},
 		symbols:  []string{"nats-server", "processMsg", "processInbound", "readLoop"},
 	},
 }
 
 func openBusiness(rec *measurement.Archive, sample *measurement.Sample, variables map[string]string, raw string, engineEvaluation *tool.Load) (business, error) {
-	d, ok := definitions[rec.Manifest.Plan.Business]
-	if !ok {
-		return nil, fmt.Errorf("unknown CPU benchmark %s", rec.Manifest.Plan.Name)
-	}
-	switch d.kind {
-	case "":
+	switch rec.Manifest.Plan.Business {
+	case "schbench":
+		return &schbench.Evaluation{Services: engineEvaluation.Services}, nil
+	case "redis":
 		return &redis.Evaluation{
 			Archive:     rec,
 			Combination: engineEvaluation.Combination,
@@ -108,5 +101,5 @@ func openBusiness(rec *measurement.Archive, sample *measurement.Sample, variable
 	case "nats":
 		return &nats.Evaluation{Load: engineEvaluation}, nil
 	}
-	return nil, fmt.Errorf("missing CPU workload factory")
+	return nil, fmt.Errorf("unknown CPU workload %q", rec.Manifest.Plan.Business)
 }

@@ -20,6 +20,7 @@ type ToolKind string
 const (
 	ToolUnknown       ToolKind = ""
 	ToolFio           ToolKind = "fio"
+	ToolSchbench      ToolKind = "schbench"
 	ToolMemtier       ToolKind = "memtier_benchmark"
 	ToolRedis         ToolKind = "redis"
 	ToolElasticsearch ToolKind = "elasticsearch"

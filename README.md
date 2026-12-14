@@ -36,6 +36,14 @@ The runner also expands `{program_cpus}` from the program's `cpus` setting
 (default: all CPUs allowed for the process), and `{warmup_seconds}` and
 `{duration_seconds}` from the benchmark's `warmup` and `duration`.
 
+The [16-CPU scheduler configuration](configs/benchmark.cpu.scheduler.16-cpus.yaml)
+provides two independent benchmarks. Use `cpu.scheduler` for Redis or
+`cpu.scheduler.schbench` for worker wakeup latency, request processing latency,
+and throughput. The latter requires a native [schbench](https://github.com/masoncl/schbench)
+with `--json` support on the runner's PATH.
+The sched-blame and combined profiles use the node's enabled `[Pod.KubeletSync]`
+settings from `<huatuo_dir>/conf/huatuo-bamai.conf` for container discovery.
+
 Start a test using its name from `benchmarks[].name`, then check its background
 progress:
 

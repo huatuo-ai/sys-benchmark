@@ -19,6 +19,7 @@ import (
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
 	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
+	"github.com/huatuo-ai/sys-benchmark/internal/tool/schbench"
 )
 
 // Describe builds the shared format contract from the resolved tool bindings.
@@ -129,6 +130,43 @@ func Describe(p config.Plan) measurement.Description {
 						Layout:  config.LayoutPanels,
 					})
 				}
+			case config.ToolSchbench:
+				d.Title = "Effect of Scheduler Observation on schbench"
+				d.Definitions = append(d.Definitions,
+					measurement.Definition{
+						Key:       measurement.MetricKey{Program: program.Name, ID: "operation_rate"},
+						RawName:   schbench.Throughput,
+						Selector:  "throughput",
+						Label:     "Completed request rate",
+						Unit:      "requests/s",
+						Meaning:   "mean completed schbench requests per second",
+						Direction: "higher",
+						Required:  true,
+					},
+					measurement.Definition{
+						Key:       measurement.MetricKey{Program: program.Name, ID: "wakeup_latency_p99"},
+						RawName:   schbench.WakeupP99,
+						Selector:  "wakeup_p99",
+						Label:     "Wakeup P99",
+						Unit:      "µs",
+						Meaning:   "worker wakeup latency percentile 99",
+						Direction: "lower",
+						Required:  true,
+					},
+					measurement.Definition{
+						Key:       measurement.MetricKey{Program: program.Name, ID: "request_latency_p99"},
+						RawName:   schbench.RequestP99,
+						Selector:  "p99",
+						Label:     "Request P99",
+						Unit:      "ms",
+						Meaning:   "worker request processing latency percentile 99",
+						Direction: "lower",
+						Required:  true,
+					},
+				)
+				d.Dimensions = append(d.Dimensions, measurement.Dimension{
+					Key: "workers", Program: program.Name, Option: "--threads", Label: "Workers per Message Thread", Kind: "count",
+				})
 			case config.ToolMemtier:
 				d.Definitions = append(d.Definitions, measurement.Definition{
 					Key: measurement.MetricKey{
@@ -334,6 +372,9 @@ func Describe(p config.Plan) measurement.Description {
 		metrics := []string{"throughput", "p99"}
 		if p.Business == "flink" {
 			metrics = []string{"throughput"}
+		}
+		if p.Business == "schbench" {
+			metrics = []string{"throughput", "wakeup_p99", "p99"}
 		}
 		d.Charts.Charts = []config.ChartSpec{{
 			XAxis:   "round",

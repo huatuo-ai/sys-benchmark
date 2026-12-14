@@ -48,7 +48,6 @@ type session struct {
 type groupRun struct {
 	Sample    *measurement.Sample
 	Raw       string
-	Runtime   string
 	Variables map[string]string
 	Executor  *execution.Executor
 }
@@ -208,7 +207,6 @@ func (s *session) Measure(ctx context.Context, sample *measurement.Sample, phase
 	group := &groupRun{
 		Sample:    sample,
 		Raw:       raw,
-		Runtime:   runtimeDir,
 		Variables: variables,
 		Executor: &execution.Executor{
 			Archive: s.Archive,

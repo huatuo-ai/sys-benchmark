@@ -27,6 +27,8 @@ func executableKind(command string) config.ToolKind {
 	switch filepath.Base(command) {
 	case "fio":
 		return config.ToolFio
+	case "schbench":
+		return config.ToolSchbench
 	case "memtier_benchmark":
 		return config.ToolMemtier
 	case "redis-server":
@@ -117,6 +119,8 @@ func Identify(program config.Program) (config.ToolIdentity, error) {
 	switch identity.Kind {
 	case config.ToolFio:
 		identity.Format = "fio-json"
+	case config.ToolSchbench:
+		identity.Format = "schbench-json+stderr"
 	case config.ToolMemtier:
 		identity.Format = "memtier-json"
 	case config.ToolBenchmark:
