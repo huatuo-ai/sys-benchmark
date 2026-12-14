@@ -37,12 +37,35 @@ import (
 // This host-wide lock is independent of both the caller's cwd and results_dir.
 const lockPath = "/tmp/huatuo-benchmark.lock"
 
-func Start(ctx context.Context, plan config.Plan, snapshot config.ChartConfigSnapshot) (string, error) {
-	lock, err := acquireHost(ctx, plan.Environment.ResultsDir)
+type BenchmarkRun struct {
+	Plan   config.Plan
+	Charts config.ChartConfigSnapshot
+}
+
+func Start(ctx context.Context, runs []BenchmarkRun) ([]string, error) {
+	if len(runs) == 0 {
+		return nil, errors.New("no benchmarks configured")
+	}
+	lock, err := acquireHost(ctx, runs[0].Plan.Environment.ResultsDir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer lock.Close()
+	var dirs []string
+	for _, run := range runs {
+		dir, err := createRun(run.Plan, run.Charts)
+		if err != nil {
+			for _, created := range dirs {
+				err = errors.Join(err, os.RemoveAll(created))
+			}
+			return nil, fmt.Errorf("prepare benchmark %q: %w", run.Plan.Name, err)
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, launchWorker(lock, dirs, nil, false)
+}
+
+func createRun(plan config.Plan, snapshot config.ChartConfigSnapshot) (_ string, err error) {
 	var nonce [6]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -55,6 +78,11 @@ func Start(ctx context.Context, plan config.Plan, snapshot config.ChartConfigSna
 	if err = os.Mkdir(dir, 0700); err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}
+	}()
 	if err = os.Mkdir(filepath.Join(dir, "raw"), 0700); err != nil {
 		return "", err
 	}
@@ -111,7 +139,7 @@ func Start(ctx context.Context, plan config.Plan, snapshot config.ChartConfigSna
 		return "", err
 	}
 
-	return dir, launchWorker(lock, dir, nil, false)
+	return dir, nil
 }
 
 func acquireHost(ctx context.Context, resultsDir string) (*os.File, error) {
@@ -175,7 +203,8 @@ func acquireHost(ctx context.Context, resultsDir string) (*os.File, error) {
 	return lock, nil
 }
 
-func launchWorker(lock *os.File, dir string, args []string, wait bool) error {
+func launchWorker(lock *os.File, dirs, resume []string, wait bool) error {
+	dir := dirs[0]
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err
@@ -191,7 +220,11 @@ func launchWorker(lock *os.File, dir string, args []string, wait bool) error {
 	if err != nil {
 		return err
 	}
-	child := exec.Command(exe, append([]string{"_worker", dir}, args...)...)
+	args := append([]string{"_worker", dir}, resume...)
+	if len(dirs) > 1 {
+		args = append([]string{"_batch"}, dirs...)
+	}
+	child := exec.Command(exe, args...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	child.Stdout, child.Stderr = log, log
 	child.ExtraFiles = []*os.File{lock, writer}
@@ -214,7 +247,7 @@ func launchWorker(lock *os.File, dir string, args []string, wait bool) error {
 	return child.Process.Release()
 }
 
-func Worker(ctx context.Context, dir string, resume []string) error {
+func Worker(ctx context.Context, dirs, resume []string) (workerErr error) {
 	lock := os.NewFile(3, "lock")
 	ready := os.NewFile(4, "ready")
 	if lock == nil || ready == nil {
@@ -235,46 +268,98 @@ func Worker(ctx context.Context, dir string, resume []string) error {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("worker does not hold host lock: %w", err)
 	}
-	var m measurement.Manifest
-	if err = readManifest(dir, &m); err != nil {
-		return err
-	}
-	if filepath.Join(m.Plan.Environment.ResultsDir, m.ID) != dir || strings.ContainsRune(dir, '\n') {
-		return errors.New("invalid worker directory")
-	}
 	boot, ticks, err := identity(os.Getpid())
 	if err != nil {
 		return err
 	}
-	s := Status{
-		ID:         m.ID,
-		Scenario:   m.Plan.Name,
-		State:      "running",
-		Phase:      "starting",
-		Rounds:     m.Plan.Rounds,
-		Cases:      len(m.Plan.Combinations),
-		Started:    m.Started,
-		Updated:    time.Now(),
-		PID:        os.Getpid(),
-		BootID:     boot,
-		StartTicks: ticks,
+	owner := Status{PID: os.Getpid(), BootID: boot, StartTicks: ticks}
+	var queue []workerRun
+	defer func() {
+		for _, run := range queue {
+			if run.status.State == "queued" {
+				run.status.cancelQueued()
+				workerErr = errors.Join(workerErr, measurement.Save(filepath.Join(run.dir, "status.json"), &run.status))
+			}
+		}
+	}()
+	for _, dir := range dirs {
+		run := workerRun{dir: dir, status: owner}
+		if err := readManifest(dir, &run.manifest); err != nil {
+			return err
+		}
+		m := &run.manifest
+		if filepath.Join(m.Plan.Environment.ResultsDir, m.ID) != dir || strings.ContainsRune(dir, '\n') {
+			return fmt.Errorf("invalid worker directory %q", dir)
+		}
+		s := &run.status
+		s.ID, s.Scenario = m.ID, m.Plan.Name
+		s.Rounds, s.Cases = m.Plan.Rounds, len(m.Plan.Combinations)
+		if len(queue) > 0 {
+			s.State, s.Phase = "queued", "waiting for previous benchmark"
+			if err := measurement.Save(filepath.Join(dir, "status.json"), s); err != nil {
+				return err
+			}
+		}
+		queue = append(queue, run)
 	}
-	if err = measurement.Save(filepath.Join(dir, "status.json"), &s); err != nil {
+	for i := range queue {
+		run := &queue[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i > 0 {
+			if err := redirectWorkerLog(run.dir); err != nil {
+				return err
+			}
+			run.manifest.Started = time.Now()
+			if err := measurement.Save(filepath.Join(run.dir, "manifest.json"), &run.manifest); err != nil {
+				return err
+			}
+		}
+		if err := run.start(lock); err != nil {
+			return err
+		}
+		if i == 0 {
+			if _, err := ready.Write([]byte{1}); err != nil {
+				return err
+			}
+			ready.Close()
+		}
+		err := execute(ctx, run.dir, &run.manifest, &run.status, resume)
+		if run.status.Cleanup == cleanupDone {
+			err = errors.Join(err, lock.Truncate(0))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type workerRun struct {
+	dir      string
+	manifest measurement.Manifest
+	status   Status
+}
+
+func (r *workerRun) start(lock *os.File) error {
+	r.status.State, r.status.Phase = "running", "starting"
+	r.status.Started, r.status.Updated = r.manifest.Started, time.Now()
+	if err := measurement.Save(filepath.Join(r.dir, "status.json"), &r.status); err != nil {
 		return err
 	}
-	if err = lock.Truncate(0); err != nil {
+	if err := lock.Truncate(0); err != nil {
 		return err
 	}
-	if _, err = lock.WriteAt([]byte(dir), 0); err != nil {
-		return err
-	}
-	if _, err = ready.Write([]byte{1}); err != nil {
-		return err
-	}
-	ready.Close()
-	err = execute(ctx, dir, &m, &s, resume)
-	if s.Cleanup == cleanupDone {
-		err = errors.Join(err, lock.Truncate(0))
-	}
+	_, err := lock.WriteAt([]byte(r.dir), 0)
 	return err
+}
+
+func redirectWorkerLog(dir string) error {
+	log, err := os.OpenFile(filepath.Join(dir, "worker.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	return errors.Join(syscall.Dup3(int(log.Fd()), 1, 0), syscall.Dup3(int(log.Fd()), 2, 0))
 }

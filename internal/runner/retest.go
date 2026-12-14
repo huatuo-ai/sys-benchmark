@@ -152,7 +152,7 @@ func Resume(ctx context.Context, dir string, ids []int, wait bool) error {
 	} else if err != nil {
 		return err
 	}
-	err = launchWorker(lock, dir, args, wait)
+	err = launchWorker(lock, []string{dir}, args, wait)
 	if err != nil && wait {
 		st, readErr := ReadStatus(dir)
 		if readErr == nil && st.Error != "" {

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	runUsage    = "sys-benchmark run <benchmark> [--charts <file>]"
+	runUsage    = "sys-benchmark run [<benchmark>] [--charts <file>]"
 	statusUsage = "sys-benchmark status [<run-id>]\n" +
 		"sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]"
 	retestUsage = "sys-benchmark retest <run-id> --list\n" +
@@ -43,13 +43,13 @@ const (
 	loadUsage   = "sys-benchmark load <elasticsearch|etcd|flink|ray|nats> [options]"
 	configHelp  = "Use --config <file> to select a config (default: ./bench.yaml)."
 	usage       = runUsage + "\n" + statusUsage + "\n" + retestUsage + "\n" + renderUsage + "\n" + loadUsage +
-		"\n\nRun starts a configured benchmark in the background. Use status to check progress.\n" + configHelp
+		"\n\nRun starts benchmarks in the background. Omit the name to run all in config order.\n" + configHelp
 )
 
 func commandHelp(command string) error {
 	switch command {
 	case "run":
-		fmt.Println(runUsage + "\nStart a benchmark from benchmarks[].name in the background.")
+		fmt.Println(runUsage + "\nStart a named benchmark or run all benchmarks in config order in the background.")
 	case "status":
 		fmt.Println(statusUsage + "\nShow progress or export a report.")
 	case "retest":
@@ -78,7 +78,10 @@ func run(ctx context.Context, args []string) error {
 		return load(ctx, args[1:])
 	}
 	if args[0] == "_worker" && len(args) >= 2 {
-		return runner.Worker(ctx, args[1], args[2:])
+		return runner.Worker(ctx, args[1:2], args[2:])
+	}
+	if args[0] == "_batch" && len(args) >= 2 {
+		return runner.Worker(ctx, args[1:], nil)
 	}
 	if args[0] != "run" && args[0] != "status" && args[0] != "retest" && args[0] != "render" {
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
@@ -95,28 +98,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	if args[0] == "run" {
-		if len(args) < 2 {
-			return fmt.Errorf("usage: sys-benchmark run <benchmark>")
-		}
-		plan, err := runner.Resolve(cfg, args[1])
-		if err != nil {
-			return err
-		}
-		_, requested, err := chartOptions(args[2:], false)
-		if err != nil {
-			return err
-		}
-		snapshot, err := document.ResolveCharts(&plan, requested, tool.Describe(plan))
-		if err != nil {
-			return err
-		}
-
-		dir, err := runner.Start(ctx, plan, snapshot)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Run ID: %s\nResults: %s\n", filepath.Base(dir), dir)
-		return nil
+		return runBenchmarks(ctx, cfg, args[1:])
 	}
 	roots := []string{}
 	if cfg.Environment.WorkDir != "" {
@@ -164,6 +146,11 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("Run ID: %s\nBenchmark: %s\nState: %s\n", s.ID, s.Scenario, s.State)
+	if s.State == "queued" || s.State == "canceled" {
+		fmt.Println("Phase:", s.Phase)
+		return nil
+	}
 	end := s.Updated
 	if s.State == "running" {
 		end = time.Now()
@@ -172,7 +159,7 @@ func run(ctx context.Context, args []string) error {
 	if planned == 0 && (s.Skipped < s.Cases || s.Cases == 0) {
 		planned = s.Rounds * max(s.Cases, 1)
 	}
-	fmt.Printf("Run ID: %s\nBenchmark: %s\nState: %s\nRound: %d/%d %s %s\nElapsed: %s\nValid pairs: %d/%d\n", s.ID, s.Scenario, s.State, s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
+	fmt.Printf("Round: %d/%d %s %s\nElapsed: %s\nValid pairs: %d/%d\n", s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
 	if s.Cases > 0 {
 		fmt.Printf("Case: %d/%d %s (%d completed, %d skipped)\n", s.Case, s.Cases, measurement.CaseLabel(s.CaseLabel), s.Completed, s.Skipped)
 	}
@@ -188,6 +175,44 @@ func run(ctx context.Context, args []string) error {
 	}
 	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil && s.State == "completed" {
 		fmt.Println("Report:", filepath.Join(dir, "report.md"))
+	}
+	return nil
+}
+
+func runBenchmarks(ctx context.Context, cfg config.Config, args []string) error {
+	entries := cfg.Benchmarks
+	if entries == nil {
+		entries = cfg.Scenarios
+	}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		entries = []config.Benchmark{{Name: args[0]}}
+		args = args[1:]
+	}
+	_, requested, err := chartOptions(args, false)
+	if err != nil {
+		return err
+	}
+	var runs []runner.BenchmarkRun
+	for _, entry := range entries {
+		plan, err := runner.Resolve(cfg, entry.Name)
+		if err != nil {
+			return fmt.Errorf("resolve benchmark %q: %w", entry.Name, err)
+		}
+		charts, err := document.ResolveCharts(&plan, requested, tool.Describe(plan))
+		if err != nil {
+			return fmt.Errorf("resolve charts for %q: %w", entry.Name, err)
+		}
+		runs = append(runs, runner.BenchmarkRun{Plan: plan, Charts: charts})
+	}
+	dirs, err := runner.Start(ctx, runs)
+	if err != nil {
+		return err
+	}
+	for i, dir := range dirs {
+		if len(dirs) > 1 {
+			fmt.Println("Benchmark:", runs[i].Plan.Name)
+		}
+		fmt.Printf("Run ID: %s\nResults: %s\n", filepath.Base(dir), dir)
 	}
 	return nil
 }

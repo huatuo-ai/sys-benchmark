@@ -44,13 +44,24 @@ with `--json` support on the runner's PATH.
 The sched-blame and combined profiles use the node's enabled `[Pod.KubeletSync]`
 settings from `<huatuo_dir>/conf/huatuo-bamai.conf` for container discovery.
 
-Start a test using its name from `benchmarks[].name`, then check its background
-progress:
+Start one benchmark by name, or omit the name to run every benchmark in
+configuration order. Both forms run in the background.
 
 ```bash
 sudo ./sys-benchmark run iotracing --config bench.yaml
-sudo ./sys-benchmark status --config bench.yaml
 ```
+
+To run Redis followed by schbench and check progress:
+
+```bash
+sudo ./sys-benchmark run --config configs/benchmark.cpu.scheduler.16-cpus.yaml
+sudo ./sys-benchmark status --config configs/benchmark.cpu.scheduler.16-cpus.yaml
+```
+
+The command prints a run ID and results directory for each benchmark.
+Use `status <run-id>` with the same config to inspect a specific benchmark.
+The batch holds the host lock across runs. If a benchmark fails, the worker
+cancels the remaining queued benchmarks.
 
 When the run finishes, open `<work_dir>/runs/<run-id>/report.md` to view the report.
 Use the run ID returned at startup to export it:

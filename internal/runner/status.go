@@ -101,17 +101,27 @@ func readStatus(dir, id string) (Status, error) {
 	case "待核对上次运行资源":
 		s.Cleanup = "pending resource check"
 	}
-	if s.State == "running" {
+	if s.State == "running" || s.State == "queued" {
 		boot, ticks, err := identity(s.PID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return s, err
 		}
 		if boot != s.BootID || ticks != s.StartTicks {
-			s.State = "interrupted"
-			s.Cleanup = "pending resource check"
+			if s.State == "queued" {
+				s.cancelQueued()
+			} else {
+				s.State = "interrupted"
+				s.Cleanup = "pending resource check"
+			}
 		}
 	}
 	return s, nil
+}
+
+func (s *Status) cancelQueued() {
+	s.State = "canceled"
+	s.Phase = "batch stopped before start"
+	s.Cleanup = cleanupDone
 }
 
 func Find(root, id string) (string, Status, error) {
