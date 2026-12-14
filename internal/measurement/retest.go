@@ -207,7 +207,7 @@ func (s *Summary) Replace(id int, accepted *Summary) {
 	s.ValidPairs += accepted.ValidPairs - len(oldRounds)
 }
 
-// DescribeDeviations formats the same evidence for the CLI and Markdown.
+// DescribeDeviations formats the failed checks for the retest listing.
 func DescribeDeviations(issues []Deviation) string {
 	var fields []string
 	for _, issue := range issues {

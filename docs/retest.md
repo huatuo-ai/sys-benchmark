@@ -69,7 +69,7 @@ CPU、RSS、采集器统计等辅助指标随整档数据一并替换。因硬�
       001-candidate/         第一对的对比组工具输出
       001-baseline/          第一对的基线组工具输出
   result.json                按档位合并后的测量结果
-  report.md                  正式报告，含复核明细
+  report.md                  基于合并结果生成的正式报告
   charts/                    正式 SVG
 ```
 

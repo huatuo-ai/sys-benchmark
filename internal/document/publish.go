@@ -128,9 +128,6 @@ func compose(archive *measurement.Archive, outputDir string, override *config.Ch
 	}
 	archiveLink := func(name string) string {
 		path := filepath.ToSlash(filepath.Join(archiveRoot, name))
-		if strings.HasSuffix(name, "/") {
-			path += "/"
-		}
 		return (&url.URL{Path: path}).EscapedPath()
 	}
 

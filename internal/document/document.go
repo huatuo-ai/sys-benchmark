@@ -39,12 +39,6 @@ func writeMarkdown(b *bytes.Buffer, m *measurement.Manifest, s *measurement.Summ
 		}
 	}
 	fmt.Fprintf(b, "# %s 性能影响测试报告\n\n报告时间　%s\n", m.Plan.Name, reportTime.Format("2006-01-02 15:04:05 MST"))
-	status := "测量结果已归档"
-	if s.Error != "" {
-		status = "存在失败或中断，保留已验证结果"
-	}
-	fmt.Fprintf(b, "\n运行编号　%s\n\n报告状态　%s\n", cell(m.ID), status)
-
 	fmt.Fprint(b, "\n## 1. 测试环境\n\n| 项目 | 配置 |\n|---|---|\n")
 	for _, field := range environment(m) {
 		fmt.Fprintf(b, "| %s | %s |\n", cell(field.name), cell(strings.ReplaceAll(field.value, "\n", "<br>")))
@@ -105,7 +99,6 @@ func writeMarkdown(b *bytes.Buffer, m *measurement.Manifest, s *measurement.Summ
 	}
 
 	diagnosticTable(b, m, s)
-	writeRetests(b, s.Retest, archiveLink)
 	fmt.Fprintf(b, "\n[生效配置](%s) · [各轮命令](%s)\n", archiveLink("bench.yaml"), archiveLink("manifest.json"))
 }
 
@@ -264,23 +257,6 @@ func diagnosticTable(b *bytes.Buffer, m *measurement.Manifest, s *measurement.Su
 				kind = "folded stacks"
 			}
 			fmt.Fprintf(b, "\n- 组合 %d / 第 %d 轮：%s，PID %v，证据类型 %s，数量／权重 %d，产物 %d 个。\n", sample.Case, sample.Round, cell(evidence.Program), evidence.PIDs, cell(kind), evidence.Weight, len(evidence.Files))
-		}
-	}
-}
-
-func writeRetests(b *bytes.Buffer, ledger *measurement.RetestLog, archiveLink func(string) string) {
-	if ledger == nil {
-		return
-	}
-	fmt.Fprintf(b, "\n### 自动复核\n\n均值阈值 %g%%，单对阈值 %g%%，每个组合最多复测 %d 次。进入复核的组合共 %d 个。[复核记录](%s)\n", ledger.Policy.MeanPercent, ledger.Policy.PairPercent, ledger.Policy.MaxRounds, len(ledger.Cases), archiveLink(measurement.RetestFile))
-	if len(ledger.Cases) == 0 {
-		return
-	}
-	fmt.Fprint(b, "\n| 测试 ID | 组合 | 阶段 | 状态 | 触发指标及原因 |\n|---:|---|---|---|---|\n")
-	for _, c := range ledger.Cases {
-		fmt.Fprintf(b, "| %d | %s | 初测 | 待复核 | %s |\n", c.ID, cell(c.Description), cell(measurement.DescribeDeviations(c.Initial)))
-		for i, a := range c.Attempts {
-			fmt.Fprintf(b, "| %d | %s | [复测 %d](%s) | %s | %s |\n", c.ID, cell(c.Description), i+1, archiveLink(a.Raw+"/"), a.State, cell(measurement.DescribeDeviations(a.Issues)))
 		}
 	}
 }
