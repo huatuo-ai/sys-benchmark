@@ -64,7 +64,7 @@ benchmarks:
     load: factor
     tool: '{evaluated_tool_dir}/bin/huatuo-bamai'
     args:
-    - --config-dir={runtime_dir}
+    - --config-dir={config_dir}
     - --bpf-dir={evaluated_tool_dir}/bpf
     - --tools-bin-dir={evaluated_tool_dir}/bin
     - --region=benchmark

@@ -79,6 +79,19 @@ func Load(path string) (Config, error) {
 	if err := decodeYAML(path, &cfg); err != nil {
 		return cfg, err
 	}
+	configDir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return cfg, fmt.Errorf("resolve configuration directory for %s: %w", path, err)
+	}
+	// Bind source paths before archiving so workers do not depend on their cwd
+	// or resolve {config_dir} relative to the archived bench.yaml.
+	for _, entries := range [][]Benchmark{cfg.Benchmarks, cfg.Scenarios} {
+		for i := range entries {
+			for j := range entries[i].Programs {
+				entries[i].Programs[j].resolveConfigDir(configDir)
+			}
+		}
+	}
 	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.EvaluatedToolDir, &cfg.Environment.LegacyHuatuoDir, &cfg.ImagesFile} {
 		if *dir != "" && !filepath.IsAbs(*dir) {
 			abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), *dir))

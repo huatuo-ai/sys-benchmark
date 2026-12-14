@@ -44,6 +44,24 @@ type Program struct {
 	Matrix  ParameterMatrix `yaml:"matrix,omitempty" json:"matrix,omitempty"`
 }
 
+func (p *Program) resolveConfigDir(dir string) {
+	replace := func(value string) string {
+		return strings.ReplaceAll(value, "{config_dir}", dir)
+	}
+	p.Tool = replace(p.Tool)
+	p.Command = replace(p.Command)
+	for i := range p.Args {
+		p.Args[i] = replace(p.Args[i])
+	}
+	for _, group := range p.Matrix {
+		for _, axis := range group {
+			for i := range axis.Values {
+				axis.Values[i] = replace(axis.Values[i])
+			}
+		}
+	}
+}
+
 type Dimension struct {
 	Program string `json:"program"`
 	Option  string `json:"option"`

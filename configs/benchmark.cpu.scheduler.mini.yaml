@@ -3,7 +3,7 @@
 # Redis 2, memtier 4, observer 6-7; requires these CPUs on the local Linux host.
 # Keep Redis and memtier workload arguments identical to the source configuration.
 # Short windows validate execution/evidence/reporting, not small performance differences.
-# evaluated_tool_dir and --config-dir point to the local build/config directory; change both on another host.
+# evaluated_tool_dir points to the local build directory; change it on another host.
 # Requires a working bpftool in PATH. This host used the extracted executable at
 # ../_output/deps/bpftool/extracted/usr/lib/linux-tools-6.8.0-147/bpftool.
 environment:
@@ -66,7 +66,7 @@ benchmarks:
     load: factor
     tool: '{evaluated_tool_dir}/bin/huatuo-bamai'
     args:
-    - --config-dir=/Users/didi/tmp-workspace/my-dev-workstation/sys-benchmark/configs
+    - --config-dir={config_dir}
     - --bpf-dir={evaluated_tool_dir}/bpf
     - --tools-bin-dir={evaluated_tool_dir}/bin
     - --region=benchmark

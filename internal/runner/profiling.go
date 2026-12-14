@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -138,9 +139,10 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 	p := s.Manifest.Plan
 	raw, variables, engine := group.Raw, group.Variables, group.Executor
 
-	for _, program := range p.Combinations[sample.Case-1].Programs {
+	programs := slices.Clone(p.Combinations[sample.Case-1].Programs)
+	for i, program := range programs {
 		if p.Tools[program.Name].Kind == config.ToolBamai && program.Load == config.LoadFactor {
-			if _, err = bamai.PrepareScheduler(program.Args, variables); err != nil {
+			if programs[i], err = bamai.PrepareScheduler(program, variables); err != nil {
 				return err
 			}
 		}
@@ -192,7 +194,7 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 		}
 	}()
 	if sample.Group == "candidate" {
-		for _, program := range p.Combinations[sample.Case-1].Programs {
+		for _, program := range programs {
 			if program.Load != config.LoadFactor {
 				continue
 			}

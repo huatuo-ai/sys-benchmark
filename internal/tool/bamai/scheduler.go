@@ -17,11 +17,8 @@ package bamai
 import (
 	"context"
 	"debug/elf"
-	"embed"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,9 +33,6 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 )
-
-//go:embed configs/*.conf
-var schedulerConfigs embed.FS
 
 func schedulerConfigPath(args []string, variables map[string]string) (string, error) {
 	file, ok := config.Option(args, "--config")
@@ -66,36 +60,48 @@ func schedulerConfigPath(args []string, variables map[string]string) (string, er
 	return filepath.Join(dir, file), nil
 }
 
-// PrepareScheduler materializes bundled profiles in the run directory. An
-// explicitly configured external file is always owned by the caller.
-func PrepareScheduler(args []string, variables map[string]string) (string, error) {
-	path, err := schedulerConfigPath(args, variables)
+// PrepareScheduler copies profiles needing node-specific kubelet settings into
+// the runtime directory, leaving the source configuration unchanged.
+func PrepareScheduler(program config.Program, variables map[string]string) (config.Program, error) {
+	path, err := schedulerConfigPath(program.Args, variables)
 	if err != nil {
-		return "", err
+		return program, err
 	}
-	dir, name := filepath.Dir(path), filepath.Base(path)
-	if dir != variables["runtime_dir"] {
-		return path, nil
+	name := filepath.Base(path)
+	disable, _ := config.Option(program.Args, "--disable-kubelet")
+	if disable != "false" || (name != "scheduler-sched-blame.conf" && name != "scheduler-combined.conf") {
+		return program, nil
 	}
-	data, err := schedulerConfigs.ReadFile("configs/" + name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return path, nil
-	}
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return program, fmt.Errorf("read scheduler configuration %s: %w", path, err)
 	}
-	disable, _ := config.Option(args, "--disable-kubelet")
-	if disable == "false" && (name == "scheduler-sched-blame.conf" || name == "scheduler-combined.conf") {
-		settings, err := kubeletSyncConfig(filepath.Join(variables["evaluated_tool_dir"], "conf", "huatuo-bamai.conf"))
-		if err != nil {
-			return "", err
-		}
-		data = append(data, settings...)
+	settings, err := kubeletSyncConfig(filepath.Join(variables["evaluated_tool_dir"], "conf", "huatuo-bamai.conf"))
+	if err != nil {
+		return program, err
 	}
+	runtimeDir := variables["runtime_dir"]
+	if !filepath.IsAbs(runtimeDir) {
+		return program, fmt.Errorf("scheduler runtime_dir must be absolute, got %q", runtimeDir)
+	}
+	dir := filepath.Join(runtimeDir, program.Name)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return program, fmt.Errorf("create scheduler runtime directory %s: %w", dir, err)
 	}
-	return path, os.WriteFile(path, data, 0600)
+	path = filepath.Join(dir, name)
+	if err := os.WriteFile(path, append(data, settings...), 0600); err != nil {
+		return program, fmt.Errorf("write scheduler configuration %s: %w", path, err)
+	}
+	program.Args = slices.Clone(program.Args)
+	for i, arg := range program.Args {
+		switch {
+		case arg == "--config" && i+1 < len(program.Args):
+			program.Args[i+1] = path
+		case strings.HasPrefix(arg, "--config="):
+			program.Args[i] = "--config=" + path
+		}
+	}
+	return program, nil
 }
 
 func kubeletSyncConfig(path string) ([]byte, error) {
@@ -326,6 +332,10 @@ func VerifyScheduler(ctx context.Context, rec *measurement.Archive, process *exe
 // PreflightScheduler verifies the selected configuration and enabled BPF objects
 // before any business service or dataset is created.
 func PreflightScheduler(program config.Program, variables map[string]string) (map[string]string, error) {
+	program, err := PrepareScheduler(program, variables)
+	if err != nil {
+		return nil, err
+	}
 	var args []string
 	for _, arg := range program.Args {
 		value, err := config.Render(arg, variables)
@@ -334,7 +344,7 @@ func PreflightScheduler(program config.Program, variables map[string]string) (ma
 		}
 		args = append(args, value)
 	}
-	file, err := PrepareScheduler(program.Args, variables)
+	file, err := schedulerConfigPath(program.Args, variables)
 	if err != nil {
 		return nil, err
 	}

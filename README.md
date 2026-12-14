@@ -14,3 +14,6 @@ make build
 - [Configure and run a benchmark](docs/usage.md)
 - [Example configurations](configs/)
 - [Retest cases and generate charts](docs/retest.md)
+
+Scheduler benchmarks require the `.conf` profiles alongside their YAML files in
+`configs/`. Copy the referenced profiles too when moving a configuration.
