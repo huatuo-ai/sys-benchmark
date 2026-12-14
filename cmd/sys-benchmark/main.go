@@ -146,9 +146,13 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Run ID: %s\nBenchmark: %s\nState: %s\n", s.ID, s.Scenario, s.State)
+	workload, err := workloadLabel(dir, s)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("RunID:      %s\nBenchmark:  %s\n", s.ID, s.Scenario)
 	if s.State == "queued" || s.State == "canceled" {
-		fmt.Println("Phase:", s.Phase)
+		fmt.Printf("Status:     %s | %s\n", s.State, s.Phase)
 		return nil
 	}
 	end := s.Updated
@@ -159,22 +163,33 @@ func run(ctx context.Context, args []string) error {
 	if planned == 0 && (s.Skipped < s.Cases || s.Cases == 0) {
 		planned = s.Rounds * max(s.Cases, 1)
 	}
-	fmt.Printf("Round: %d/%d %s %s\nElapsed: %s\nValid pairs: %d/%d\n", s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
+	fmt.Printf("Status:     %s (%s)", s.State, end.Sub(s.Started).Round(time.Second))
+	if s.Phase != "" {
+		fmt.Printf(" | %s", s.Phase)
+	}
+	fmt.Printf(" | round %d/%d", s.Round, s.Rounds)
+	if s.Group != "" {
+		fmt.Printf(" (%s)", s.Group)
+	}
 	if s.Cases > 0 {
-		fmt.Printf("Case: %d/%d %s (%d completed, %d skipped)\n", s.Case, s.Cases, measurement.CaseLabel(s.CaseLabel), s.Completed, s.Skipped)
+		fmt.Printf(" | test %d/%d (done %d, skip %d)", s.Case, s.Cases, s.Completed, s.Skipped)
+	}
+	fmt.Printf(" | pairs %d/%d\n", s.ValidPairs, planned)
+	if workload != "" {
+		fmt.Printf("Workload:   %s\n", workload)
 	}
 	if s.Cleanup != "" {
-		fmt.Println("Cleanup:", s.Cleanup)
+		fmt.Printf("Cleanup:    %s\n", s.Cleanup)
 	}
 	if s.Error != "" {
-		fmt.Println("Error:", s.Error)
+		fmt.Printf("Error:      %s\n", s.Error)
 	}
-	fmt.Println("Log:", filepath.Join(dir, "worker.log"))
+	fmt.Printf("Log:        %s\n", filepath.Join(dir, "worker.log"))
 	if _, err = os.Stat(filepath.Join(dir, measurement.RetestFile)); err == nil {
-		fmt.Println("Retest log:", filepath.Join(dir, measurement.RetestFile))
+		fmt.Printf("Retest log: %s\n", filepath.Join(dir, measurement.RetestFile))
 	}
 	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil && s.State == "completed" {
-		fmt.Println("Report:", filepath.Join(dir, "report.md"))
+		fmt.Printf("Report:     %s\n", filepath.Join(dir, "report.md"))
 	}
 	return nil
 }
