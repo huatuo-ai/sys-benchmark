@@ -35,7 +35,7 @@ func Preflight(program config.Program, variables map[string]string) (map[string]
 		if mode != "oncpu" && mode != "offcpu" {
 			return nil, fmt.Errorf("unsupported CPU mode %q", mode)
 		}
-		paths = append(paths, filepath.Join(variables["huatuo_dir"], "bpf", "native_"+mode+"_profiler.o"))
+		paths = append(paths, filepath.Join(variables["evaluated_tool_dir"], "bpf", "native_"+mode+"_profiler.o"))
 	case "java", "python":
 		value, ok := config.Option(program.Args, "--tool-path")
 		if !ok {

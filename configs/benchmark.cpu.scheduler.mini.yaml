@@ -3,11 +3,11 @@
 # Redis 2, memtier 4, observer 6-7; requires these CPUs on the local Linux host.
 # Keep Redis and memtier workload arguments identical to the source configuration.
 # Short windows validate execution/evidence/reporting, not small performance differences.
-# huatuo_dir and --config-dir point to the local build/config directory; change both on another host.
+# evaluated_tool_dir and --config-dir point to the local build/config directory; change both on another host.
 # Requires a working bpftool in PATH. This host used the extracted executable at
 # ../_output/deps/bpftool/extracted/usr/lib/linux-tools-6.8.0-147/bpftool.
 environment:
-  huatuo_dir: /Users/didi/tmp-workspace/my-dev-workstation/huatuo-bamai-ccfos-dev/_output
+  evaluated_tool_dir: /Users/didi/tmp-workspace/my-dev-workstation/huatuo-bamai-ccfos-dev/_output
   work_dir: ../_output/benchmark.cpu.scheduler.mini
 defaults:
   rounds: 1
@@ -64,11 +64,11 @@ benchmarks:
   - name: scheduler-observer
     cpus: '6-7'
     load: factor
-    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    tool: '{evaluated_tool_dir}/bin/huatuo-bamai'
     args:
     - --config-dir=/Users/didi/tmp-workspace/my-dev-workstation/sys-benchmark/configs
-    - --bpf-dir={huatuo_dir}/bpf
-    - --tools-bin-dir={huatuo_dir}/bin
+    - --bpf-dir={evaluated_tool_dir}/bpf
+    - --tools-bin-dir={evaluated_tool_dir}/bin
     - --region=benchmark
     - --disable-storage
     - --disable-kubelet

@@ -86,7 +86,7 @@ func PrepareScheduler(args []string, variables map[string]string) (string, error
 	}
 	disable, _ := config.Option(args, "--disable-kubelet")
 	if disable == "false" && (name == "scheduler-sched-blame.conf" || name == "scheduler-combined.conf") {
-		settings, err := kubeletSyncConfig(filepath.Join(variables["huatuo_dir"], "conf", "huatuo-bamai.conf"))
+		settings, err := kubeletSyncConfig(filepath.Join(variables["evaluated_tool_dir"], "conf", "huatuo-bamai.conf"))
 		if err != nil {
 			return "", err
 		}

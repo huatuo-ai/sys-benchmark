@@ -111,8 +111,8 @@ func (p *Plan) MarshalConfig() ([]byte, error) {
 }
 
 func (c Config) Resolve(plan Plan) (Plan, error) {
-	if c.Environment.WorkDir == "" || c.Environment.HuatuoDir == "" {
-		return plan, fmt.Errorf("environment.work_dir and huatuo_dir are required for run")
+	if c.Environment.WorkDir == "" || c.Environment.EvaluatedToolDir == "" {
+		return plan, fmt.Errorf("run requires environment.work_dir and environment.evaluated_tool_dir")
 	}
 	plan.Environment = c.Environment
 	plan.ImagesFile = c.ImagesFile

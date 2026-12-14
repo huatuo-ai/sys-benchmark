@@ -5,7 +5,7 @@
 # Keep different roles on different physical cores.
 # 4 observer configurations x 3 rounds = 12 initial pairs.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 defaults:
   rounds: 3
@@ -62,11 +62,11 @@ benchmarks:
   - name: huatuo-scheduler-observer
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    tool: '{evaluated_tool_dir}/bin/huatuo-bamai'
     args:
     - --config-dir={runtime_dir}
-    - --bpf-dir={huatuo_dir}/bpf
-    - --tools-bin-dir={huatuo_dir}/bin
+    - --bpf-dir={evaluated_tool_dir}/bpf
+    - --tools-bin-dir={evaluated_tool_dir}/bin
     - --region=benchmark
     - --disable-storage
     matrix:

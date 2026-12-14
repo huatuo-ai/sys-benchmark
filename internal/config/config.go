@@ -27,11 +27,24 @@ import (
 )
 
 type Environment struct {
-	RedisAddress   string `yaml:"redis_address,omitempty" json:"redis_address,omitempty"`
-	KubernetesNode string `yaml:"kubernetes_node,omitempty" json:"kubernetes_node,omitempty"`
-	HuatuoDir      string `yaml:"huatuo_dir" json:"huatuo_dir"`
-	WorkDir        string `yaml:"work_dir" json:"work_dir"`
-	ResultsDir     string `yaml:"results_dir" json:"results_dir"`
+	RedisAddress     string `yaml:"redis_address,omitempty" json:"redis_address,omitempty"`
+	KubernetesNode   string `yaml:"kubernetes_node,omitempty" json:"kubernetes_node,omitempty"`
+	EvaluatedToolDir string `yaml:"evaluated_tool_dir" json:"evaluated_tool_dir"`
+	LegacyHuatuoDir  string `yaml:"huatuo_dir,omitempty" json:"huatuo_dir,omitempty"`
+	WorkDir          string `yaml:"work_dir" json:"work_dir"`
+	ResultsDir       string `yaml:"results_dir" json:"results_dir"`
+}
+
+// NormalizeEvaluatedToolDir upgrades the environment from an older config or manifest.
+func (e *Environment) NormalizeEvaluatedToolDir() error {
+	if e.LegacyHuatuoDir != "" {
+		if e.EvaluatedToolDir != "" && e.EvaluatedToolDir != e.LegacyHuatuoDir {
+			return fmt.Errorf("environment.evaluated_tool_dir %q conflicts with huatuo_dir %q", e.EvaluatedToolDir, e.LegacyHuatuoDir)
+		}
+		e.EvaluatedToolDir = e.LegacyHuatuoDir
+		e.LegacyHuatuoDir = ""
+	}
+	return nil
 }
 
 type Settings struct {
@@ -66,7 +79,7 @@ func Load(path string) (Config, error) {
 	if err := decodeYAML(path, &cfg); err != nil {
 		return cfg, err
 	}
-	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.HuatuoDir, &cfg.ImagesFile} {
+	for _, dir := range []*string{&cfg.Environment.ResultsDir, &cfg.Environment.WorkDir, &cfg.Environment.EvaluatedToolDir, &cfg.Environment.LegacyHuatuoDir, &cfg.ImagesFile} {
 		if *dir != "" && !filepath.IsAbs(*dir) {
 			abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), *dir))
 			if err != nil {
@@ -74,6 +87,9 @@ func Load(path string) (Config, error) {
 			}
 			*dir = abs
 		}
+	}
+	if err := cfg.Environment.NormalizeEvaluatedToolDir(); err != nil {
+		return cfg, fmt.Errorf("read %s: %w", path, err)
 	}
 	if cfg.Benchmarks != nil && cfg.Scenarios != nil {
 		return cfg, errors.New("benchmarks and legacy scenarios cannot be used together")

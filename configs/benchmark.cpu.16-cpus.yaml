@@ -6,7 +6,7 @@
 # Disjoint logical IDs must not place different roles on the same physical core.
 # 6 scenarios, 18 combinations, 108 baseline/candidate measurements in total.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 defaults:
   rounds: 3
@@ -63,7 +63,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=c
@@ -114,7 +114,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=java
@@ -124,7 +124,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/async-profiler
+    - --tool-path={evaluated_tool_dir}/tools/async-profiler
     matrix:
       --freq:
       - '99'
@@ -165,7 +165,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=go
@@ -230,7 +230,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=java
@@ -240,7 +240,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/async-profiler
+    - --tool-path={evaluated_tool_dir}/tools/async-profiler
     matrix:
       --freq:
       - '99'
@@ -271,7 +271,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=python
@@ -281,7 +281,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/py-spy
+    - --tool-path={evaluated_tool_dir}/tools/py-spy
     matrix:
       --freq:
       - '99'
@@ -312,7 +312,7 @@ benchmarks:
   - name: profiler
     cpus: '14-15'
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     args:
     - --type=cpu
     - --language=go

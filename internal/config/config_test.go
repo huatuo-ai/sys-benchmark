@@ -34,7 +34,7 @@ func TestResolve(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("environment: {work_dir: work, huatuo_dir: build, results_dir: runs}\ndefaults: {rounds: 5, duration: 2s}\nscenarios:\n  - {name: iotracing, warmup: 0s, duration: 3s, args: [--rw=read]}\n")
+	write("environment: {work_dir: work, evaluated_tool_dir: build, results_dir: runs}\ndefaults: {rounds: 5, duration: 2s}\nscenarios:\n  - {name: iotracing, warmup: 0s, duration: 3s, args: [--rw=read]}\n")
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestStorageMode(t *testing.T) {
 		},
 	} {
 		t.Run(tc.plan.Name+"/"+tc.mode, func(t *testing.T) {
-			body := "environment: {work_dir: work, huatuo_dir: build, results_dir: runs}\nscenarios: [{name: " + tc.plan.Name + ", storage_mode: " + tc.mode + "}]\n"
+			body := "environment: {work_dir: work, evaluated_tool_dir: build, results_dir: runs}\nscenarios: [{name: " + tc.plan.Name + ", storage_mode: " + tc.mode + "}]\n"
 			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestPlanConfigRoundTrip(t *testing.T) {
 				}
 				return plan
 			}
-			input := "environment: {work_dir: work, huatuo_dir: build, results_dir: runs}\n" +
+			input := "environment: {work_dir: work, evaluated_tool_dir: build, results_dir: runs}\n" +
 				"scenarios:\n  - name: " + tc.defaults.Name + "\n    " + tc.settings + "\n"
 			want := resolve([]byte(input))
 			content, err := want.MarshalConfig()

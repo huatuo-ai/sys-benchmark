@@ -1,6 +1,6 @@
 # Full 180-combination I/O sweep; CPU-insufficient combinations are skipped.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 defaults:
   rounds: 10
@@ -57,10 +57,10 @@ benchmarks:
       - '32'
   - name: iotracing
     load: factor
-    tool: '{huatuo_dir}/bin/iotracing'
+    tool: '{evaluated_tool_dir}/bin/iotracing'
     cpus: 4-5
     args:
-    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --bpf-path={evaluated_tool_dir}/bpf/iotracing.o
     - --device={device}
     - --duration={capture_seconds}
     - --output=json

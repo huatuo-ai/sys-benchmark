@@ -309,10 +309,17 @@ var variablePattern = regexp.MustCompile(`\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
 var imageReferencePattern = regexp.MustCompile(`^([A-Za-z0-9._:/@-]+/)?[A-Za-z0-9._@-]+:[A-Za-z0-9._:@-]+$`)
 var programNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
+func variableName(name string) string {
+	if name == "huatuo_dir" {
+		return "evaluated_tool_dir"
+	}
+	return name
+}
+
 func Render(value string, variables map[string]string) (string, error) {
 	var failure error
 	rendered := variablePattern.ReplaceAllStringFunc(value, func(key string) string {
-		name := key[1 : len(key)-1]
+		name := variableName(key[1 : len(key)-1])
 		replacement, ok := variables[name]
 		if !ok {
 			failure = fmt.Errorf("unavailable runtime variable %s", key)
@@ -328,13 +335,13 @@ func Render(value string, variables map[string]string) (string, error) {
 
 func ValidateVariables(programs []Program) error {
 	known := map[string]bool{}
-	for _, key := range []string{"run_id", "round", "huatuo_dir", "runtime_dir", "fio_dir", "fio_job_bytes", "raw_dir", "program_cpus", "warmup_seconds", "duration_seconds", "phase_seconds", "capture_seconds", "device", "workload_pid", "redis_host", "redis_port", "redis_prefix", "run_dir", "benchmark_bin", "server_host", "config_dir", "job_id"} {
+	for _, key := range []string{"run_id", "round", "evaluated_tool_dir", "runtime_dir", "fio_dir", "fio_job_bytes", "raw_dir", "program_cpus", "warmup_seconds", "duration_seconds", "phase_seconds", "capture_seconds", "device", "workload_pid", "redis_host", "redis_port", "redis_prefix", "run_dir", "benchmark_bin", "server_host", "config_dir", "job_id"} {
 		known[key] = true
 	}
 	for _, p := range programs {
 		for _, value := range append([]string{p.Tool, p.Command}, p.Args...) {
 			for _, match := range variablePattern.FindAllStringSubmatch(value, -1) {
-				if !known[match[1]] {
+				if !known[variableName(match[1])] {
 					return fmt.Errorf("program %s: unknown variable %s", p.Name, match[0])
 				}
 			}

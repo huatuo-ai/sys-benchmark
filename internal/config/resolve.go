@@ -152,13 +152,13 @@ func (p *Plan) RestoreLegacyPrograms() error {
 		p.Programs = []Program{load, {
 			Name: "iotracing",
 			Load: LoadFactor,
-			Tool: "{huatuo_dir}/bin/iotracing",
-			Args: []string{"--bpf-path={huatuo_dir}/bpf/iotracing.o", "--device={device}", "--duration={capture_seconds}", "--output=json", "--max-process=4096", "--max-files-per-process=4096"},
+			Tool: "{evaluated_tool_dir}/bin/iotracing",
+			Args: []string{"--bpf-path={evaluated_tool_dir}/bpf/iotracing.o", "--device={device}", "--duration={capture_seconds}", "--output=json", "--max-process=4096", "--max-files-per-process=4096"},
 		}}
 	case "metrics.scrape":
 		args := append([]string{"--server={redis_host}", "--port={redis_port}", "--key-prefix={redis_prefix}", "--key-minimum=1", "--key-maximum=10000", "--expiry-range=86400-86400"}, p.Args...)
 		args = append(args, "--test-time={phase_seconds}", "--print-percentiles=99", "--json-out-file={raw_dir}/memtier.json")
-		bamaiArgs := []string{"--config-dir", "{run_dir}", "--config", "huatuo-bamai.conf", "--bpf-dir", "{huatuo_dir}/bpf", "--tools-bin-dir", "{huatuo_dir}/bin", "--region", "benchmark", "--disable-storage"}
+		bamaiArgs := []string{"--config-dir", "{run_dir}", "--config", "huatuo-bamai.conf", "--bpf-dir", "{evaluated_tool_dir}/bpf", "--tools-bin-dir", "{evaluated_tool_dir}/bin", "--region", "benchmark", "--disable-storage"}
 		if p.Environment.KubernetesNode == "" {
 			bamaiArgs = append(bamaiArgs, "--disable-kubelet")
 		}
@@ -172,7 +172,7 @@ func (p *Plan) RestoreLegacyPrograms() error {
 			{
 				Name: "bamai",
 				Load: LoadServer,
-				Tool: "{huatuo_dir}/bin/huatuo-bamai",
+				Tool: "{evaluated_tool_dir}/bin/huatuo-bamai",
 				Args: bamaiArgs,
 			},
 			{

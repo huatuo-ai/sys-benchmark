@@ -1,6 +1,6 @@
 # Full 400-combination iotracing sweep on the process's available CPUs.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark  # Run artifacts
 benchmarks:
 - name: iotracing
@@ -37,9 +37,9 @@ benchmarks:
       --bs: [4k, 16k, 64k, 256k, 1m]
   - name: iotracing
     load: factor
-    tool: '{huatuo_dir}/bin/iotracing'
+    tool: '{evaluated_tool_dir}/bin/iotracing'
     args:
-    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --bpf-path={evaluated_tool_dir}/bpf/iotracing.o
     - --device={device}
     - --duration={capture_seconds}
     - --output=json

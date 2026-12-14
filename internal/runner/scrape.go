@@ -106,9 +106,9 @@ func containers(ctx context.Context, node string) ([]string, error) {
 func (s *session) prepareScrape(ctx context.Context) error {
 	p := s.Manifest.Plan
 	var err error
-	objects, err := filepath.Glob(filepath.Join(p.Environment.HuatuoDir, "bpf", "*.o"))
+	objects, err := filepath.Glob(filepath.Join(p.Environment.EvaluatedToolDir, "bpf", "*.o"))
 	if err != nil || len(objects) == 0 {
-		return fmt.Errorf("expected BPF objects in %s/bpf", p.Environment.HuatuoDir)
+		return fmt.Errorf("expected BPF objects in %s/bpf", p.Environment.EvaluatedToolDir)
 	}
 	hashes := map[string]string{}
 	for _, obj := range objects {

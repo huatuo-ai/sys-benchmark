@@ -1,6 +1,6 @@
 # Four workloads exercise all three report axes. Requires four available logical CPUs.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 benchmarks:
 - name: iotracing
@@ -37,9 +37,9 @@ benchmarks:
     - {--numjobs: [2], --iodepth: [8], --bs: [4k]}
   - name: iotracing
     load: factor
-    tool: '{huatuo_dir}/bin/iotracing'
+    tool: '{evaluated_tool_dir}/bin/iotracing'
     args:
-    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --bpf-path={evaluated_tool_dir}/bpf/iotracing.o
     - --device={device}
     - --duration={capture_seconds}
     - --output=json

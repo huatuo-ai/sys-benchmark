@@ -1,5 +1,5 @@
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 defaults:
   rounds: 10
@@ -42,12 +42,12 @@ benchmarks:
     - --json-out-file=/results/memtier.json
   - name: scheduler-observer
     load: factor
-    tool: '{huatuo_dir}/bin/huatuo-bamai'
+    tool: '{evaluated_tool_dir}/bin/huatuo-bamai'
     cpus: 8-9
     args:
     - --config-dir={runtime_dir}
-    - --bpf-dir={huatuo_dir}/bpf
-    - --tools-bin-dir={huatuo_dir}/bin
+    - --bpf-dir={evaluated_tool_dir}/bpf
+    - --tools-bin-dir={evaluated_tool_dir}/bin
     - --region=benchmark
     - --disable-storage
     - --disable-kubelet
@@ -84,7 +84,7 @@ benchmarks:
     - --keys=10000
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu
@@ -95,7 +95,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/async-profiler
+    - --tool-path={evaluated_tool_dir}/tools/async-profiler
     matrix:
       --freq:
       - '99'
@@ -135,7 +135,7 @@ benchmarks:
       - put
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu
@@ -200,7 +200,7 @@ benchmarks:
     - --job-id={job_id}
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu
@@ -211,7 +211,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/async-profiler
+    - --tool-path={evaluated_tool_dir}/tools/async-profiler
     matrix:
       --freq:
       - '99'
@@ -241,7 +241,7 @@ benchmarks:
     - --output={raw_dir}/measurement.json
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu
@@ -252,7 +252,7 @@ benchmarks:
     - --output-format=collapsed
     - --output-path={raw_dir}/profiles.folded
     - --log-level=info
-    - --tool-path={huatuo_dir}/tools/py-spy
+    - --tool-path={evaluated_tool_dir}/tools/py-spy
     matrix:
       --freq:
       - '99'
@@ -282,7 +282,7 @@ benchmarks:
     - --payload-size=256
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu

@@ -23,7 +23,7 @@ fault_tmp=$(mktemp -d)
 printf '验收目录 %s\n' "${fault_tmp}"
 cd "${fault_tmp}"
 jq -n --arg h "${HUATUO_DIR}" --arg w "${BENCHMARK_WORK_DIR}" --arg out "${fault_tmp}" '{
-  environment:{huatuo_dir:$h,work_dir:$out},defaults:{rounds:3,duration:"4s",warmup:"0s"},
+  environment:{evaluated_tool_dir:$h,work_dir:$out},defaults:{rounds:3,duration:"4s",warmup:"0s"},
   scenarios:[{name:"iotracing",args:[("--directory="+$w+"/{fio_dir}"),"--rw=randread","--ioengine=libaio","--direct=1","--bs=4k","--iodepth=256"]}]
 }' >bench.yaml
 "${benchmark_bin}" run iotracing

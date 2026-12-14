@@ -89,7 +89,7 @@ func (s *session) Prepare(ctx context.Context) error {
 		if program.Tool == "docker" {
 			continue
 		}
-		command, err := config.Render(program.Tool, map[string]string{"huatuo_dir": p.Environment.HuatuoDir, "benchmark_bin": os.Args[0]})
+		command, err := config.Render(program.Tool, map[string]string{"evaluated_tool_dir": p.Environment.EvaluatedToolDir, "benchmark_bin": os.Args[0]})
 		if err != nil {
 			return err
 		}
@@ -114,7 +114,7 @@ func (s *session) Prepare(ctx context.Context) error {
 
 		p.Tools[program.Name] = identity
 	}
-	variables := map[string]string{"huatuo_dir": p.Environment.HuatuoDir, "run_dir": s.Dir, "runtime_dir": filepath.Join(s.Dir, "runtime", "preflight")}
+	variables := map[string]string{"evaluated_tool_dir": p.Environment.EvaluatedToolDir, "run_dir": s.Dir, "runtime_dir": filepath.Join(s.Dir, "runtime", "preflight")}
 	for _, combination := range p.Combinations {
 		for _, program := range combination.Programs {
 			if program.Load != config.LoadFactor {
@@ -191,18 +191,18 @@ func (s *session) Measure(ctx context.Context, sample *measurement.Sample, phase
 	}
 	seconds := func(d time.Duration) string { return strconv.FormatInt(int64(d/time.Second), 10) }
 	variables := map[string]string{
-		"run_id":           s.Manifest.ID,
-		"round":            strconv.Itoa(sample.Round),
-		"huatuo_dir":       p.Environment.HuatuoDir,
-		"runtime_dir":      runtimeDir,
-		"raw_dir":          raw,
-		"run_dir":          s.Dir,
-		"benchmark_bin":    executable,
-		"redis_prefix":     fmt.Sprintf("%s-c%d-r%d-%s-", s.Manifest.ID, sample.Case, sample.Round, sample.Group),
-		"warmup_seconds":   seconds(p.Warmup),
-		"duration_seconds": seconds(p.Duration),
-		"phase_seconds":    seconds(p.Duration),
-		"capture_seconds":  seconds(p.Warmup + p.Duration + 120*time.Second),
+		"run_id":             s.Manifest.ID,
+		"round":              strconv.Itoa(sample.Round),
+		"evaluated_tool_dir": p.Environment.EvaluatedToolDir,
+		"runtime_dir":        runtimeDir,
+		"raw_dir":            raw,
+		"run_dir":            s.Dir,
+		"benchmark_bin":      executable,
+		"redis_prefix":       fmt.Sprintf("%s-c%d-r%d-%s-", s.Manifest.ID, sample.Case, sample.Round, sample.Group),
+		"warmup_seconds":     seconds(p.Warmup),
+		"duration_seconds":   seconds(p.Duration),
+		"phase_seconds":      seconds(p.Duration),
+		"capture_seconds":    seconds(p.Warmup + p.Duration + 120*time.Second),
 	}
 	group := &groupRun{
 		Sample:    sample,

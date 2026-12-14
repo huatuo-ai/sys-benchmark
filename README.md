@@ -20,9 +20,16 @@ make build
 cp -n configs/benchmark.storage.iotracing.mini.yaml bench.yaml
 ```
 
-Update `environment.huatuo_dir`, `environment.work_dir`, and each program's `cpus`
-in `bench.yaml` to match your host. Other test configurations are available in
-[configs](configs/).
+Set `environment.evaluated_tool_dir` to the installation or build directory
+of the tool whose overhead you want to measure. For the iotracing benchmark,
+set it to the Huatuo directory. The program uses
+`{evaluated_tool_dir}/bin/iotracing` and loads its BPF object with
+`--bpf-path={evaluated_tool_dir}/bpf/iotracing.o`. Relative paths for this
+directory resolve from the configuration file's directory. Older configurations
+and archives can still use `huatuo_dir` and `{huatuo_dir}`.
+
+Set `environment.work_dir` and each program's `cpus` for your host.
+See the [example configurations](configs/).
 
 For iotracing, set fio's `--directory` argument to a directory on the test
 disk followed by `/{fio_dir}`. For example, `--directory=/mnt/nvme1/{fio_dir}`
@@ -43,7 +50,7 @@ runs `cpu.scheduler.schbench` to measure worker wakeup latency, request processi
 latency, and throughput. Install [schbench](https://github.com/masoncl/schbench)
 with `--json` support on the runner's PATH for this workload.
 The sched-blame and combined profiles use the node's enabled `[Pod.KubeletSync]`
-settings from `<huatuo_dir>/conf/huatuo-bamai.conf` for container discovery.
+settings from `<evaluated_tool_dir>/conf/huatuo-bamai.conf` for container discovery.
 
 Start one benchmark by name, or omit the name to run every benchmark in
 configuration order. Both forms run in the background.

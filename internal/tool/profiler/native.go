@@ -89,7 +89,7 @@ func Prepare(rec *measurement.Archive, program config.Program, raw string) error
 		return fmt.Errorf("unsupported native CPU mode %s", mode)
 	}
 	name := "native_" + mode + "_profiler.o"
-	source := filepath.Join(rec.Manifest.Plan.Environment.HuatuoDir, "bpf", name)
+	source := filepath.Join(rec.Manifest.Plan.Environment.EvaluatedToolDir, "bpf", name)
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return err

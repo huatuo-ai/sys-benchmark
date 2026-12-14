@@ -24,7 +24,7 @@ metrics_tmp=$(mktemp -d)
 printf '验收目录 %s\n' "${metrics_tmp}"
 cd "${metrics_tmp}"
 jq -n --arg h "${HUATUO_DIR}" --arg w "${metrics_tmp}" --arg redis "${BENCHMARK_REDIS_ADDRESS}" '{
-  environment:{huatuo_dir:$h,work_dir:$w,results_dir:($w+"/runs"),redis_address:$redis},
+  environment:{evaluated_tool_dir:$h,work_dir:$w,results_dir:($w+"/runs"),redis_address:$redis},
   scenarios:[{name:"metrics.scrape",rounds:1,warmup:"1s",duration:"20s",scrape_interval:"10s"}]
 }' >bench.yaml
 "${benchmark_bin}" run metrics.scrape

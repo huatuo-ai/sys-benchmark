@@ -1,6 +1,6 @@
-# Default 68-combination I/O sweep and Redis CPU profiling. Adjust CPU sets and huatuo_dir.
+# Default 68-combination I/O sweep and Redis CPU profiling. Adjust CPU sets and evaluated_tool_dir.
 environment:
-  huatuo_dir: /opt/huatuo
+  evaluated_tool_dir: /opt/huatuo
   work_dir: /mnt/benchmark
 defaults:
   rounds: 10
@@ -194,10 +194,10 @@ benchmarks:
       - '1'
   - name: iotracing
     load: factor
-    tool: '{huatuo_dir}/bin/iotracing'
+    tool: '{evaluated_tool_dir}/bin/iotracing'
     cpus: 4-5
     args:
-    - --bpf-path={huatuo_dir}/bpf/iotracing.o
+    - --bpf-path={evaluated_tool_dir}/bpf/iotracing.o
     - --device={device}
     - --duration={capture_seconds}
     - --output=json
@@ -238,7 +238,7 @@ benchmarks:
     - --json-out-file=/results/memtier.json
   - name: profiler
     load: factor
-    tool: '{huatuo_dir}/bin/profiler'
+    tool: '{evaluated_tool_dir}/bin/profiler'
     cpus: 8-9
     args:
     - --type=cpu

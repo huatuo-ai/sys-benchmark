@@ -35,6 +35,9 @@ func readManifest(dir string, m *measurement.Manifest) error {
 	if err := measurement.Load(filepath.Join(dir, "manifest.json"), &archived); err != nil {
 		return err
 	}
+	if err := archived.Plan.Environment.NormalizeEvaluatedToolDir(); err != nil {
+		return fmt.Errorf("read manifest in %s: %w", dir, err)
+	}
 	switch archived.Schema {
 	case 1, 2, 3:
 		if len(archived.Plan.Programs) == 0 {
