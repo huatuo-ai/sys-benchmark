@@ -202,7 +202,7 @@ func (w *Workspace) Measure(ctx context.Context, sample *measurement.Sample, pro
 			return fmt.Errorf("fio %s=%s conflicts with configured window %s", name, value, expected)
 		}
 	}
-	if err = phase("等待统一 fio 启动时间"); err != nil {
+	if err = phase("waiting for fio start"); err != nil {
 		return err
 	}
 	select {
@@ -226,7 +226,7 @@ func (w *Workspace) Measure(ctx context.Context, sample *measurement.Sample, pro
 	if prep.LaunchDelay > launchTolerance {
 		sample.InvalidReason = fmt.Sprintf("fio 启动迟到 %s，超过 %s", prep.LaunchDelay, launchTolerance)
 	}
-	if err = phase("fio 预热"); err != nil {
+	if err = phase("fio warmup"); err != nil {
 		stop, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer release()
 		return errors.Join(err, process.Stop(stop, syscall.SIGTERM))
@@ -238,7 +238,7 @@ func (w *Workspace) Measure(ctx context.Context, sample *measurement.Sample, pro
 		return process.Wait(bounded)
 	case <-timer.C:
 	}
-	if err = phase("fio 正式采样"); err != nil {
+	if err = phase("fio measurement"); err != nil {
 		stop, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer release()
 		return errors.Join(err, process.Stop(stop, syscall.SIGTERM))

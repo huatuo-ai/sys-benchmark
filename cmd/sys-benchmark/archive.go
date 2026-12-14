@@ -50,7 +50,7 @@ func archiveCommand(ctx context.Context, args, roots []string) error {
 			return err
 		}
 		if archive.Summary.Error != "" && !*partial {
-			return fmt.Errorf("运行失败: %s", archive.Summary.Error)
+			return fmt.Errorf("run failed: %s", measurement.DiagnosticLabel(archive.Summary.Error))
 		}
 		dest, err := document.ExportDirectory(dir, *out)
 		if err != nil {
@@ -93,20 +93,20 @@ func archiveCommand(ctx context.Context, args, roots []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("ID  组合  状态  已尝试/上限  初测原因  最近复测")
+		fmt.Println("ID  Case  State  Attempts/Limit  Initial issues  Last retest")
 		for _, c := range l.Cases {
-			reason := "—"
+			reason := "-"
 			if len(c.Attempts) > 0 {
 				a := c.Attempts[len(c.Attempts)-1]
-				reason = fmt.Sprintf("%s %s %s", a.State, a.Raw, measurement.DescribeDeviations(a.Issues))
+				reason = strings.TrimSpace(fmt.Sprintf("%s %s %s", a.State, a.Raw, measurement.DescribeDeviations(a.Issues)))
 			}
-			fmt.Printf("%d  %s  %s  %d/%d  %s  %s\n", c.ID, c.Description, c.State(l.Policy.MaxRounds), len(c.Attempts), l.Policy.MaxRounds, measurement.DescribeDeviations(c.Initial), reason)
+			fmt.Printf("%d  %s  %s  %d/%d  %s  %s\n", c.ID, measurement.CaseLabel(c.Description), c.State(l.Policy.MaxRounds), len(c.Attempts), l.Policy.MaxRounds, measurement.DescribeDeviations(c.Initial), reason)
 		}
 		return nil
 	}
 	if err = runner.Resume(ctx, dir, ids, *wait); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stdout, "运行目录", dir)
+	fmt.Fprintln(os.Stdout, "Results:", dir)
 	return nil
 }

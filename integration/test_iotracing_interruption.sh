@@ -34,7 +34,7 @@ fi
 for fault_dir in "${fault_tmp}"/runs/*; do
 	fault_state="${fault_dir}/status.json"
 	fault_deadline=$((SECONDS + 600))
-	while ! jq -e '.round==2 and .group=="candidate" and .phase=="fio 正式采样"' "${fault_state}" >/dev/null; do
+	while ! jq -e '.round==2 and .group=="candidate" and .phase=="fio measurement"' "${fault_state}" >/dev/null; do
 		((SECONDS < fault_deadline))
 		jq -e '.state=="running"' "${fault_state}" >/dev/null
 		sleep 0.2

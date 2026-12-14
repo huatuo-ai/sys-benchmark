@@ -37,15 +37,18 @@ var flinkID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func load(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: sys-benchmark load <elasticsearch|etcd|flink|ray|nats> [options]")
+		return fmt.Errorf("usage: %s", loadUsage)
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		return commandHelp("load")
 	}
 	kind := args[0]
 	flags := flag.NewFlagSet("load "+kind, flag.ContinueOnError)
 	var endpoint, output, operation, jobID string
 	var seconds, concurrency, keys, size int
-	flags.StringVar(&endpoint, "url", "", "business endpoint including scheme and port")
-	flags.StringVar(&output, "output", "", "absolute path of raw JSON measurement")
-	flags.IntVar(&seconds, "duration", 60, "business measurement duration in seconds")
+	flags.StringVar(&endpoint, "url", "", "service URL with scheme and port")
+	flags.StringVar(&output, "output", "", "absolute path for JSON results")
+	flags.IntVar(&seconds, "duration", 60, "measurement duration in seconds")
 	switch kind {
 	case "elasticsearch", "etcd", "nats":
 		flags.IntVar(&concurrency, "concurrency", 8, "concurrent closed-loop workers")

@@ -33,25 +33,49 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/tool"
 )
 
-const usage = `sys-benchmark run <benchmark> [--config <file>] [--charts <file>]
-sys-benchmark status [<run-id>]
-sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]
-sys-benchmark retest <run-id> [--list | --ids 318,387] [--wait]
-sys-benchmark render <run-id> --output <dir> [--partial]
-sys-benchmark load <elasticsearch|etcd|flink|ray|nats> --help
+const (
+	runUsage    = "sys-benchmark run <benchmark> [--charts <file>]"
+	statusUsage = "sys-benchmark status [<run-id>]\n" +
+		"sys-benchmark status --impact-report <run-id> [--output <dir> [--charts <file>]]"
+	retestUsage = "sys-benchmark retest <run-id> --list\n" +
+		"sys-benchmark retest <run-id> [--ids <id,...>] [--wait]"
+	renderUsage = "sys-benchmark render <run-id> --output <dir> [--partial]"
+	loadUsage   = "sys-benchmark load <elasticsearch|etcd|flink|ray|nats> [options]"
+	configHelp  = "Use --config <file> to select a config (default: ./bench.yaml)."
+	usage       = runUsage + "\n" + statusUsage + "\n" + retestUsage + "\n" + renderUsage + "\n" + loadUsage +
+		"\n\nRun starts a configured benchmark in the background. Use status to check progress.\n" + configHelp
+)
 
-benchmark: 配置文件 benchmarks 中的实验名称
-
---config 默认读取当前目录 bench.yaml。run 在后台执行，status 查询进度或离线输出报告。`
+func commandHelp(command string) error {
+	switch command {
+	case "run":
+		fmt.Println(runUsage + "\nStart a benchmark from benchmarks[].name in the background.")
+	case "status":
+		fmt.Println(statusUsage + "\nShow progress or export a report.")
+	case "retest":
+		fmt.Println(retestUsage + "\nList or rerun flagged cases. Use --wait for the exit status.")
+	case "render":
+		fmt.Println(renderUsage + "\nExport an archived report. Use --partial for an incomplete run.")
+	case "load":
+		fmt.Println(loadUsage + "\nUse <workload> --help for options.")
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q\n%s", command, usage)
+	}
+	fmt.Println(configHelp)
+	return nil
+}
 
 func run(ctx context.Context, args []string) error {
-	if len(args) > 0 && args[0] == "load" {
-		return load(ctx, args[1:])
+	if len(args) == 2 && args[0] == "help" {
+		return commandHelp(args[1])
 	}
-
-	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Println(usage)
 		return nil
+	}
+	if args[0] == "load" {
+		return load(ctx, args[1:])
 	}
 	if args[0] == "_worker" && len(args) >= 2 {
 		return runner.Worker(ctx, args[1], args[2:])
@@ -62,6 +86,9 @@ func run(ctx context.Context, args []string) error {
 	configPath, args, err := configurationArgs(args)
 	if err != nil {
 		return err
+	}
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		return commandHelp(args[0])
 	}
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -88,7 +115,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("运行编号 %s\n结果目录 %s\n", filepath.Base(dir), dir)
+		fmt.Printf("Run ID: %s\nResults: %s\n", filepath.Base(dir), dir)
 		return nil
 	}
 	roots := []string{}
@@ -145,22 +172,22 @@ func run(ctx context.Context, args []string) error {
 	if planned == 0 && (s.Skipped < s.Cases || s.Cases == 0) {
 		planned = s.Rounds * max(s.Cases, 1)
 	}
-	fmt.Printf("运行编号 %s\n场景 %s\n状态 %s\n进度 第 %d/%d 轮 %s %s\n已用时间 %s\n有效配对 %d/%d\n", s.ID, s.Scenario, s.State, s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
+	fmt.Printf("Run ID: %s\nBenchmark: %s\nState: %s\nRound: %d/%d %s %s\nElapsed: %s\nValid pairs: %d/%d\n", s.ID, s.Scenario, s.State, s.Round, s.Rounds, s.Group, s.Phase, end.Sub(s.Started).Round(time.Second), s.ValidPairs, planned)
 	if s.Cases > 0 {
-		fmt.Printf("组合 %d/%d %s，已完成 %d，跳过 %d\n", s.Case, s.Cases, s.CaseLabel, s.Completed, s.Skipped)
+		fmt.Printf("Case: %d/%d %s (%d completed, %d skipped)\n", s.Case, s.Cases, measurement.CaseLabel(s.CaseLabel), s.Completed, s.Skipped)
 	}
 	if s.Cleanup != "" {
-		fmt.Println("清理", s.Cleanup)
+		fmt.Println("Cleanup:", s.Cleanup)
 	}
 	if s.Error != "" {
-		fmt.Println("失败原因", s.Error)
+		fmt.Println("Error:", s.Error)
 	}
-	fmt.Println("日志", filepath.Join(dir, "worker.log"))
+	fmt.Println("Log:", filepath.Join(dir, "worker.log"))
 	if _, err = os.Stat(filepath.Join(dir, measurement.RetestFile)); err == nil {
-		fmt.Println("复核记录", filepath.Join(dir, measurement.RetestFile))
+		fmt.Println("Retest log:", filepath.Join(dir, measurement.RetestFile))
 	}
 	if _, err = os.Stat(filepath.Join(dir, "report.md")); err == nil && s.State == "completed" {
-		fmt.Println("报告", filepath.Join(dir, "report.md"))
+		fmt.Println("Report:", filepath.Join(dir, "report.md"))
 	}
 	return nil
 }

@@ -115,10 +115,10 @@ func Resume(ctx context.Context, dir string, ids []int, wait bool) error {
 	for _, id := range ids {
 		state, ok := states[id]
 		if !ok {
-			return fmt.Errorf("组合 %d 未进入复核名单", id)
+			return fmt.Errorf("case %d is not queued for retest", id)
 		}
 		if state == "exhausted" {
-			return fmt.Errorf("组合 %d 复测次数已耗尽", id)
+			return fmt.Errorf("case %d: retest limit reached", id)
 		}
 		args = append(args, strconv.Itoa(id))
 	}
@@ -130,7 +130,7 @@ func Resume(ctx context.Context, dir string, ids []int, wait bool) error {
 			}
 		}
 		if len(args) == 0 && !ledger.Complete() {
-			return fmt.Errorf("复测次数已耗尽，详见 %s", measurement.RetestFile)
+			return fmt.Errorf("retest limit reached, see %s", measurement.RetestFile)
 		}
 	}
 	if len(args) == 0 {
@@ -174,7 +174,7 @@ func Measurements(dir string, partial bool) (*measurement.Archive, error) {
 		return nil, err
 	}
 	if err == nil && status.State != "completed" && !partial {
-		return nil, fmt.Errorf("运行状态 %s；诊断导出请使用 --partial", status.State)
+		return nil, fmt.Errorf("run state: %s (use render --partial for diagnostics)", status.State)
 	}
 	l, err := measurement.LoadRetests(dir, &m)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -187,7 +187,7 @@ func Measurements(dir string, partial bool) (*measurement.Archive, error) {
 		return nil, fmt.Errorf("missing retest ledger")
 	}
 	if l != nil && !l.Complete() && !partial {
-		return nil, fmt.Errorf("复核未全部通过，详见 %s", measurement.RetestFile)
+		return nil, fmt.Errorf("retests have not all passed, see %s", measurement.RetestFile)
 	}
 	var s measurement.Summary
 	err = measurement.ReadSummary(dir, &m, &s)
@@ -209,7 +209,7 @@ func Measurements(dir string, partial bool) (*measurement.Archive, error) {
 	}
 	s.Retest = l
 	if s.Error != "" && !partial && (status.State != "" || m.Plan.Retest != nil || l != nil) {
-		return nil, fmt.Errorf("运行失败: %s", s.Error)
+		return nil, fmt.Errorf("run failed: %s", measurement.DiagnosticLabel(s.Error))
 	}
 	if partial {
 		s.Error = "诊断导出（部分数据） " + status.Error

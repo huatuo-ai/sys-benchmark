@@ -150,14 +150,14 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 		defer cancel()
 		err = errors.Join(err, evaluation.Close(cleanup))
 	}()
-	if err = phase("业务准备"); err != nil {
+	if err = phase("workload setup"); err != nil {
 		return err
 	}
 	businessProcesses, err := evaluation.Prepare(ctx)
 	if err != nil {
 		return err
 	}
-	if err = phase("业务预热"); err != nil {
+	if err = phase("workload warmup"); err != nil {
 		return err
 	}
 	if p.Warmup > 0 {
@@ -210,7 +210,7 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 					return fmt.Errorf("factor %s requires the complete business PID set and output inside its raw directory", program.Name)
 				}
 			}
-			if err = phase("等待采样就绪"); err != nil {
+			if err = phase("waiting for sampler"); err != nil {
 				return err
 			}
 			if p.Tools[program.Name].Kind == config.ToolBamai {
@@ -264,7 +264,7 @@ func (s *session) measureApplication(ctx context.Context, group *groupRun, phase
 			}
 		}
 	}()
-	if err = phase("正式测量"); err != nil {
+	if err = phase("measurement"); err != nil {
 		stopSampling()
 		<-done
 		return err

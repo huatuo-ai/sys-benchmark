@@ -135,7 +135,7 @@ func Screen(policy config.RetestPolicy, metrics []string, diffs []Difference, ro
 	if len(metrics) == 0 {
 		return []Deviation{{
 			Rule:   "missing",
-			Detail: "缺少业务指标",
+			Detail: "missing workload metrics",
 		}}
 	}
 	for _, metric := range metrics {
@@ -173,7 +173,7 @@ func Screen(policy config.RetestPolicy, metrics []string, diffs []Difference, ro
 			issues = append(issues, Deviation{
 				Metric: metric,
 				Rule:   "incomplete",
-				Detail: fmt.Sprintf("有效配对 %d/%d", count, rounds),
+				Detail: fmt.Sprintf("valid pairs %d/%d", count, rounds),
 			})
 		}
 		if base != 0 {
@@ -213,25 +213,21 @@ func DescribeDeviations(issues []Deviation) string {
 	for _, issue := range issues {
 		label := issue.Metric
 		if issue.Round > 0 {
-			label += fmt.Sprintf(" 第 %d 对", issue.Round)
+			label += fmt.Sprintf(" round %d", issue.Round)
 		}
 		switch issue.Rule {
 		case "mean", "pair":
-			rule := "均值待复核"
-			if issue.Rule == "pair" {
-				rule = "单对待复核"
-			}
 			if issue.Change != nil {
-				label += fmt.Sprintf(" %s %+.2f%%（阈值 %g%%）", rule, *issue.Change, issue.Limit)
+				label += fmt.Sprintf(" %s %+.2f%% (limit %g%%)", issue.Rule, *issue.Change, issue.Limit)
 			}
 		case "zero_baseline":
-			label += " 基线为零且对比组非零"
+			label += " zero baseline with nonzero candidate"
 		default:
-			label += " " + issue.Detail
+			label += " " + DiagnosticLabel(issue.Detail)
 		}
 		fields = append(fields, strings.TrimSpace(label))
 	}
-	return strings.Join(fields, "；")
+	return strings.Join(fields, "; ")
 }
 
 func LoadRetests(dir string, m *Manifest) (*RetestLog, error) {

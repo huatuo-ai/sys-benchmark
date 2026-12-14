@@ -39,7 +39,7 @@ func ReplayPairs(path string, m *Manifest, legacy, partial bool) (*Summary, erro
 		var sample Sample
 		if err := DecodeSample(scan.Bytes(), m, legacy, &sample); err != nil {
 			if partial && !scan.Scan() && scan.Err() == nil {
-				s.Error = fmt.Sprintf("采样日志不完整: %v", err)
+				s.Error = fmt.Sprintf("incomplete sample journal: %v", err)
 				break
 			}
 			return nil, err

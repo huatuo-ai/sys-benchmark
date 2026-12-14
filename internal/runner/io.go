@@ -72,7 +72,7 @@ func (s *session) measureIO(ctx context.Context, group *groupRun, phase func(str
 	raw, variables := group.Raw, group.Variables
 	variables["device"] = s.workspace.Device
 	variables["runtime_dir"] = filepath.Join(s.Dir, "runtime")
-	if err = phase("覆写并同步 fio 目标文件"); err != nil {
+	if err = phase("rewrite and sync fio files"); err != nil {
 		return err
 	}
 	if err = s.workspace.Reset(ctx, sample); err != nil {
@@ -92,7 +92,7 @@ func (s *session) measureIO(ctx context.Context, group *groupRun, phase func(str
 		}
 	}
 	if sample.Group == "candidate" {
-		if err = phase("等待 iotracing 就绪"); err != nil {
+		if err = phase("waiting for iotracing"); err != nil {
 			return err
 		}
 		factorRaw := filepath.Join(raw, "factor")

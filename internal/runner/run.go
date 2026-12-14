@@ -57,7 +57,7 @@ func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status
 	session := &session{Archive: rec}
 	var ledger *measurement.RetestLog
 	work := func() error {
-		if err := update("环境预检"); err != nil {
+		if err := update("preflight"); err != nil {
 			return err
 		}
 		if len(resume) > 0 {
@@ -124,13 +124,13 @@ func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status
 	}
 	s.ValidPairs = summary.ValidPairs
 	failedPhase := s.Phase
-	stageErr := update("资源清理")
+	stageErr := update("cleanup")
 	rec.Case = s.Case
 	rec.Attempt = ""
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cleanupCancel()
 	cleanErr := errors.Join(execution.Cleanup(cleanupCtx, rec), execution.CleanupContainers(cleanupCtx, rec), cleanupData(cleanupCtx, m))
-	s.Cleanup = "已清理"
+	s.Cleanup = cleanupDone
 	if cleanErr != nil {
 		s.Cleanup = cleanErr.Error()
 	}
@@ -149,16 +149,16 @@ func execute(ctx context.Context, dir string, m *measurement.Manifest, s *Status
 	if err == nil && summary.Retest != nil && !summary.Retest.Complete() {
 		s.State = "pending"
 	}
-	phase := "完成"
+	phase := "done"
 	if s.State == "pending" {
-		phase = "仍有待复核组合"
+		phase = "retests pending"
 	}
 	if err != nil {
 		s.State = "failed"
 		s.Error = err.Error()
 		phase = failedPhase
 		if runErr == nil {
-			phase = "清理或报告归档"
+			phase = "cleanup or report export"
 		}
 	}
 	return errors.Join(err, update(phase))
@@ -182,7 +182,7 @@ func (r *measurementRun) retest(ctx context.Context, l *measurement.RetestLog, s
 			continue
 		}
 		if reason := r.skipped[c.ID]; reason != "" {
-			return fmt.Errorf("复核组合 %d 当前环境不可用: %s", c.ID, reason)
+			return fmt.Errorf("cannot retest case %d: %s", c.ID, measurement.DiagnosticLabel(reason))
 		}
 		for len(c.Attempts) < l.Policy.MaxRounds {
 			a := measurement.Attempt{
@@ -204,19 +204,19 @@ func (r *measurementRun) retest(ctx context.Context, l *measurement.RetestLog, s
 				return errors.Join(err, saveErr)
 			}
 			if err != nil {
-				return fmt.Errorf("复核组合 %d: %w", c.ID, err)
+				return fmt.Errorf("retest case %d: %w", c.ID, err)
 			}
 			if a.State == "passed" {
 				break
 			}
 		}
 		if c.State(l.Policy.MaxRounds) == "exhausted" {
-			return fmt.Errorf("组合 %d 复测次数耗尽（%d/%d），详见 %s", c.ID, len(c.Attempts), l.Policy.MaxRounds, measurement.RetestFile)
+			return fmt.Errorf("case %d: retest limit reached (%d/%d), see %s", c.ID, len(c.Attempts), l.Policy.MaxRounds, measurement.RetestFile)
 		}
 	}
 	for _, c := range l.Cases {
 		if c.State(l.Policy.MaxRounds) == "exhausted" {
-			return fmt.Errorf("组合 %d 复测次数耗尽", c.ID)
+			return fmt.Errorf("case %d: retest limit reached", c.ID)
 		}
 	}
 	return nil
@@ -236,7 +236,7 @@ func (r *measurementRun) measureCase(ctx context.Context, id int, summary *measu
 			raw = fmt.Sprintf("raw/case-%03d", id)
 		}
 	} else {
-		update = func(phase string) error { return r.update("复核 " + filepath.Base(attempt) + " · " + phase) }
+		update = func(phase string) error { return r.update("retest " + filepath.Base(attempt) + " / " + phase) }
 	}
 	if err := os.MkdirAll(filepath.Join(r.rec.Dir, raw), 0700); err != nil {
 		return err
@@ -261,7 +261,7 @@ func (r *measurementRun) measureCase(ctx context.Context, id int, summary *measu
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := update("组别预检"); err != nil {
+			if err := update("group preflight"); err != nil {
 				return err
 			}
 			sample := measurement.Sample{

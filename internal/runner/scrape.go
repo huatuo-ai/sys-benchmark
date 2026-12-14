@@ -206,7 +206,7 @@ func (s *session) measureScrape(ctx context.Context, group *groupRun, phase func
 		}
 	}
 
-	if err = phase("等待 bamai 就绪"); err != nil {
+	if err = phase("waiting for bamai"); err != nil {
 		return err
 	}
 	b, err := bamai.Start(ctx, group.Executor, server, variables, raw, s.url)
@@ -246,7 +246,7 @@ func (s *session) measureScrape(ctx context.Context, group *groupRun, phase func
 	}
 	loadCtx, cancel := context.WithTimeout(ctx, p.Warmup+p.Duration+2*time.Minute)
 	defer cancel()
-	if err = phase("Redis 数据准备"); err != nil {
+	if err = phase("Redis setup"); err != nil {
 		return err
 	}
 	if err = database.Ready(loadCtx); err != nil {
@@ -256,7 +256,7 @@ func (s *session) measureScrape(ctx context.Context, group *groupRun, phase func
 		return err
 	}
 	if p.Warmup > 0 {
-		if err = phase("Redis 预热"); err != nil {
+		if err = phase("Redis warmup"); err != nil {
 			return err
 		}
 		variables["phase_seconds"] = strconv.FormatInt(int64(p.Warmup/time.Second), 10)
@@ -264,7 +264,7 @@ func (s *session) measureScrape(ctx context.Context, group *groupRun, phase func
 			return err
 		}
 	}
-	if err = phase("Redis 正式采样"); err != nil {
+	if err = phase("Redis measurement"); err != nil {
 		return err
 	}
 	variables["phase_seconds"] = strconv.FormatInt(int64(p.Duration/time.Second), 10)

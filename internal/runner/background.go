@@ -156,7 +156,7 @@ func acquireHost(ctx context.Context, resultsDir string) (*os.File, error) {
 			if err != nil {
 				return nil, err
 			}
-			if st.State != "interrupted" || st.Cleanup == "已恢复清理" {
+			if st.State != "interrupted" || st.Cleanup == cleanupRecovered {
 				continue
 			}
 			var m measurement.Manifest
@@ -250,7 +250,7 @@ func Worker(ctx context.Context, dir string, resume []string) error {
 		ID:         m.ID,
 		Scenario:   m.Plan.Name,
 		State:      "running",
-		Phase:      "启动",
+		Phase:      "starting",
 		Rounds:     m.Plan.Rounds,
 		Cases:      len(m.Plan.Combinations),
 		Started:    m.Started,
@@ -273,7 +273,7 @@ func Worker(ctx context.Context, dir string, resume []string) error {
 	}
 	ready.Close()
 	err = execute(ctx, dir, &m, &s, resume)
-	if s.Cleanup == "已清理" {
+	if s.Cleanup == cleanupDone {
 		err = errors.Join(err, lock.Truncate(0))
 	}
 	return err

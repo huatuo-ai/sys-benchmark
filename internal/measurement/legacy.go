@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // DecodeSample accepts name-keyed metrics only for journals identified as legacy.
@@ -127,4 +129,88 @@ func ReadSummary(dir string, m *Manifest, s *Summary) error {
 		s.Differences = append(s.Differences, Difference(d))
 	}
 	return nil
+}
+
+// Older archives stored display text directly in status and retest records.
+var archivedPhases = map[string]string{
+	"启动":              "starting",
+	"环境预检":            "preflight",
+	"组别预检":            "group preflight",
+	"资源清理":            "cleanup",
+	"完成":              "done",
+	"仍有待复核组合":         "retests pending",
+	"清理或报告归档":         "cleanup or report export",
+	"覆写并同步 fio 目标文件":  "rewrite and sync fio files",
+	"等待 iotracing 就绪": "waiting for iotracing",
+	"等待统一 fio 启动时间":   "waiting for fio start",
+	"fio 预热":          "fio warmup",
+	"fio 正式采样":        "fio measurement",
+	"业务准备":            "workload setup",
+	"业务预热":            "workload warmup",
+	"等待采样就绪":          "waiting for sampler",
+	"正式测量":            "measurement",
+	"等待 bamai 就绪":     "waiting for bamai",
+	"Redis 数据准备":      "Redis setup",
+	"Redis 预热":        "Redis warmup",
+	"Redis 正式采样":      "Redis measurement",
+}
+
+func PhaseLabel(phase string) string {
+	if attempt, ok := strings.CutPrefix(phase, "复核 "); ok {
+		if number, stage, ok := strings.Cut(attempt, " · "); ok {
+			return "retest " + number + " / " + PhaseLabel(stage)
+		}
+	}
+	if label, ok := archivedPhases[phase]; ok {
+		return label
+	}
+	return phase
+}
+
+func CaseLabel(description string) string {
+	if description == "固定参数" {
+		return "fixed parameters"
+	}
+	return description
+}
+
+var archivedDiagnostics = []struct {
+	pattern *regexp.Regexp
+	format  string
+}{
+	{regexp.MustCompile(`^组合 ([0-9]+) 复测次数耗尽（([0-9]+/[0-9]+)），详见 (.+)$`), "case $1: retest limit reached ($2), see $3"},
+	{regexp.MustCompile(`^组合 ([0-9]+) 复测次数耗尽$`), "case $1: retest limit reached"},
+	{regexp.MustCompile(`^复核组合 ([0-9]+) 当前环境不可用: CPU 数不足（需要 ([0-9]+)，可用 ([0-9]+)）$`), "cannot retest case $1: insufficient CPUs (need $2, have $3)"},
+	{regexp.MustCompile(`^复核组合 ([0-9]+) 当前环境不可用: (.*)$`), "cannot retest case $1: $2"},
+	{regexp.MustCompile(`^复核组合 ([0-9]+): (.*)$`), "retest case $1: $2"},
+	{regexp.MustCompile(`^CPU 数不足（需要 ([0-9]+)，可用 ([0-9]+)）$`), "insufficient CPUs (need $1, have $2)"},
+	{regexp.MustCompile(`^复测中断，有效配对 ([0-9]+/[0-9]+)$`), "retest interrupted with $1 valid pairs"},
+	{regexp.MustCompile(`^有效配对 ([0-9]+/[0-9]+)$`), "valid pairs $1"},
+}
+
+func DiagnosticLabel(message string) string {
+	if message == "" {
+		return ""
+	}
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		switch {
+		case line == "缺少业务指标":
+			lines[i] = "missing workload metrics"
+		case strings.HasPrefix(line, "采样日志不完整: "):
+			lines[i] = "incomplete sample journal: " + strings.TrimPrefix(line, "采样日志不完整: ")
+		case strings.HasPrefix(line, "执行进程在「"):
+			if phase, detail, ok := strings.Cut(strings.TrimPrefix(line, "执行进程在「"), "」阶段中断"); ok {
+				lines[i] = strings.TrimSpace("worker interrupted during " + PhaseLabel(phase) + " " + DiagnosticLabel(strings.TrimSpace(detail)))
+			}
+		default:
+			for _, format := range archivedDiagnostics {
+				if format.pattern.MatchString(line) {
+					lines[i] = format.pattern.ReplaceAllString(line, format.format)
+					break
+				}
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }

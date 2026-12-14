@@ -26,6 +26,11 @@ import (
 	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
 
+const (
+	cleanupDone      = "complete"
+	cleanupRecovered = "recovered"
+)
+
 type Status struct {
 	PlannedPairs int       `json:"planned_pairs,omitempty"`
 	Case         int       `json:"case,omitempty"`
@@ -85,6 +90,17 @@ func readStatus(dir, id string) (Status, error) {
 	if s.ID != id {
 		return s, fmt.Errorf("status ID does not match %s", dir)
 	}
+	s.Phase = measurement.PhaseLabel(s.Phase)
+	s.Error = measurement.DiagnosticLabel(s.Error)
+	// Recovery also reads cleanup markers written by older workers.
+	switch s.Cleanup {
+	case "已清理":
+		s.Cleanup = cleanupDone
+	case "已恢复清理":
+		s.Cleanup = cleanupRecovered
+	case "待核对上次运行资源":
+		s.Cleanup = "pending resource check"
+	}
 	if s.State == "running" {
 		boot, ticks, err := identity(s.PID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -92,7 +108,7 @@ func readStatus(dir, id string) (Status, error) {
 		}
 		if boot != s.BootID || ticks != s.StartTicks {
 			s.State = "interrupted"
-			s.Cleanup = "待核对上次运行资源"
+			s.Cleanup = "pending resource check"
 		}
 	}
 	return s, nil

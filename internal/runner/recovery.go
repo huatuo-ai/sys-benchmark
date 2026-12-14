@@ -37,7 +37,7 @@ func recoverRun(ctx context.Context, dir string) error {
 		return fmt.Errorf("inspect previous run %s: %w", dir, err)
 	}
 	terminal := previous.State == "failed" || previous.State == "pending"
-	if previous.State == "completed" || previous.Cleanup == "已恢复清理" || (terminal && previous.Cleanup == "已清理") {
+	if previous.State == "completed" || previous.Cleanup == cleanupRecovered || (terminal && previous.Cleanup == cleanupDone) {
 		return nil
 	}
 	if previous.State == "running" {
@@ -61,7 +61,7 @@ func recoverRun(ctx context.Context, dir string) error {
 	if err = restoreReport(dir, &m, &previous); err != nil {
 		return err
 	}
-	previous.Cleanup = "已恢复清理"
+	previous.Cleanup = cleanupRecovered
 	previous.Updated = time.Now()
 	return measurement.Save(filepath.Join(dir, "status.json"), &previous)
 }
@@ -77,11 +77,11 @@ func restoreReport(dir string, m *measurement.Manifest, status *Status) error {
 	} else if err != nil {
 		return err
 	}
-	s.Cleanup = "已恢复清理"
+	s.Cleanup = cleanupRecovered
 	if status.Error != "" {
 		s.Error = status.Error
 	} else {
-		s.Error = strings.TrimSpace("执行进程在「" + status.Phase + "」阶段中断 " + s.Error)
+		s.Error = strings.TrimSpace("worker interrupted during " + status.Phase + " " + s.Error)
 	}
 	ledger, err := measurement.LoadRetests(dir, m)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -131,7 +131,7 @@ func recoverAttempts(dir string, m *measurement.Manifest, l *measurement.RetestL
 		}
 		var interrupted error
 		if batch.ValidPairs != m.Plan.Rounds || batch.Error != "" {
-			interrupted = fmt.Errorf("复测中断，有效配对 %d/%d", batch.ValidPairs, m.Plan.Rounds)
+			interrupted = fmt.Errorf("retest interrupted with %d/%d valid pairs", batch.ValidPairs, m.Plan.Rounds)
 		}
 		if err := finishAttempt(m, l, c.ID, a, batch, interrupted); err != nil {
 			return err
