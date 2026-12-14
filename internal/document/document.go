@@ -76,6 +76,7 @@ func writeMarkdown(b *bytes.Buffer, m *measurement.Manifest, s *measurement.Summ
 		}
 	}
 	fmt.Fprint(b, "\n指标按相同有效配对求算术平均；P99 表示各轮 P99 的均值，并非合并分布的整体 P99。变化幅度不代表统计显著性。\n")
+	writeFioCacheNote(b, m)
 	method(b, m, s)
 	fmt.Fprint(b, "\n## 3. 结果分析\n")
 	if s.Error != "" {

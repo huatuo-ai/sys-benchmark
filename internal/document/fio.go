@@ -15,11 +15,39 @@
 package document
 
 import (
+	"bytes"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/huatuo-ai/sys-benchmark/internal/config"
+	"github.com/huatuo-ai/sys-benchmark/internal/measurement"
 )
+
+func writeFioCacheNote(b *bytes.Buffer, m *measurement.Manifest) {
+	if m.Plan.Method != config.MethodFio || m.Resources["fio_job_bytes"] == "" {
+		return
+	}
+	directRead := slices.ContainsFunc(m.Commands, func(cmd measurement.Command) bool {
+		if cmd.Load != config.LoadGenerator || cmd.Case < 1 || cmd.Case > len(m.Plan.Cases) {
+			return false
+		}
+		direct, _ := config.Option(cmd.Argv, "--direct")
+		return direct == "1" && m.Plan.Cases[cmd.Case-1].IncludesDirection("read")
+	})
+	if !directRead {
+		return
+	}
+	readPath, medium := "设备控制器仍可能缓存数据", "存储介质"
+	models := strings.ToUpper(m.Hardware["工作盘设备链"])
+	if strings.Contains(models, "PERC") || strings.Contains(models, "MEGARAID") {
+		readPath, medium = "仍会经过 RAID 控制器", "成员盘"
+	}
+	fmt.Fprint(b, "\n### 补充说明 · 磁盘缓存对读吞吐量的影响\n\n")
+	fmt.Fprintf(b, "fio 使用 `direct=1` 时，读请求绕过 Linux 文件页缓存，%s。准备阶段的 `fsync` 要求此前写入的数据持久化。同步完成后，控制器仍可能保留刚写入的数据块。再次读取同一地址时，若缓存命中，控制器就能直接返回数据，省去等待%s读取的时间。\n", readPath, medium)
+	fmt.Fprint(b, "\n在相同队列深度下，缓存命中较多的一组可能在同一测量窗口内完成更多读取。此时，两组的吞吐量差异也会受到缓存状态的影响。为使基线组和 iotracing 组的起始条件更接近，本测试在每个样本前覆写并同步待读范围，再从末次同步完成时起等待相同时间启动 fio。\n")
+}
 
 // Include unmeasured fio directions when the workload planned them, so that
 // skipped cases and a missing latency percentile retain their place on the axis.
