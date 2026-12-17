@@ -4,6 +4,10 @@ environment:
   work_dir: /mnt/benchmark  # Run artifacts
 benchmarks:
 - name: iotracing
+  retest:
+    max-rounds: 3
+    mean_abs_change_pct: 5
+    pair_abs_change_pct: 10
   rounds: 2
   order: swap_each_round
   warmup: 2s
